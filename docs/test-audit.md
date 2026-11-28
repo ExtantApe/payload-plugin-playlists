@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-28: a test database that fails to start
+
+- **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.
+- **Added** (`test/harnessStart.test.ts`, 6 tests): one taken port, three taken ports, another error with a failing cleanup, a start after a failed one, no Unix socket while running (skipped on Windows), and the `afterAll` helper. Each test has its own temp folder.
+- **The taken port is faked:** a spy on `MongoInstance.prototype.start` rejects with the library's own message, `Port "<port>" already in use`, before mongod is spawned, and later launches are real. A real mongod on a held port left a socket in /tmp, and after "address already in use" mongodb-memory-server-core 11.3.0 stops the instance in the background, which can send `shutdown` to whatever holds the port, another test's database included. With the fake no process starts, so there is nothing for that stop to do, and the data folder is the harness's own.
+- **Seen to fail:** on the harness before the fix, the three-taken-ports test failed on the data folder check (a `mongo-mem-` folder was left), and so did the other start tests. On the first version of the fix, only the socket test failed, since mongod still made `/tmp/mongodb-<port>.sock`.
+- **Not tested:** the library's own behaviour on a real port collision, which can still happen on the retry path; Linux (this was run on macOS). The describe-level `afterAll` blocks have no test of their own.
+
 ## 2026-11-28: after the rename to Playlists
 
 - **Promises:** the package, factory, types, options key, default usage slug, notice kinds, review view and path, data attributes and context key carry the new name; the old context key gives a write nothing; a site that keeps its ledger with `collections: { usage: 'watchlist-usage' }` keeps today's unit count.

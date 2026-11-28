@@ -56,7 +56,7 @@ describe('write data in the shape of the fields', () => {
     for (const p of [staff, admin]) tokens[p.id] = await tokenOf(payload, p)
   })
   afterAll(async () => {
-    await payload.destroy()
+    await payload?.destroy()
   })
 
   const rest = (path: string, method: string, body?: unknown, p: Person = staff) => h.rest(path, { method, body, token: tokens[p.id] })
@@ -386,7 +386,7 @@ describe('hooks added after Playlists', () => {
     payload = (await startPayload((o) => o, { plugins: [plugin] })).payload
   })
   afterAll(async () => {
-    await payload.destroy()
+    await payload?.destroy()
   })
 
   for (const kind of ['before', 'change'] as const)
@@ -414,7 +414,7 @@ describe('with drafts turned on', () => {
     staff = await person(payload, 'A', 'staff')
   })
   afterAll(async () => {
-    await payload.destroy()
+    await payload?.destroy()
   })
 
   it('a draft save and a restore both work, and the sync’s fields stay as stored', async () => {

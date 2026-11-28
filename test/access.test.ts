@@ -1,7 +1,7 @@
 import type { CollectionConfig, Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { as, person, startPayload, stopMongo, tokenOf, videoId, type Harness, type Person } from './harness.js'
+import { as, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
 // Who reads and changes what, through the Local API with access checked and through REST. Made-up sites A and B,
 // made-up people and videos. The public reads only shown videos of listed creators that aren't picked-pending.
@@ -56,10 +56,7 @@ beforeAll(async () => {
   await mkVideo('dnfVid', 'dnf')
   await mkVideo('siteBVid', 'siteB', { tenant: 'B' })
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 
 describe('reading', () => {
   it('a signed-out visitor sees only shown videos of listed creators of their site, not picked-pending ones', async () => {

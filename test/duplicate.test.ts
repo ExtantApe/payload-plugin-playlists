@@ -60,7 +60,7 @@ describe('duplicating is off', () => {
     ids = await seed(payload)
   })
   afterAll(async () => {
-    await payload.destroy()
+    await payload?.destroy()
   })
 
   const everyone = () => [null, ...Object.values(people)]
@@ -179,7 +179,7 @@ describe('duplicating stays off when the site’s config turns it back on', () =
     ids = await seed(payload)
   })
   afterAll(async () => {
-    await payload.destroy()
+    await payload?.destroy()
   })
 
   it('disableDuplicate is on again after startup, and the site’s own onInit still ran', () => {

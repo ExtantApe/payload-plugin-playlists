@@ -2,7 +2,7 @@ import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { getCreator, getVideo, isError, listCreators, listVideos, MESSAGES } from '../src/server/index.js'
-import { as, channelId, person, startPayload, stopMongo, tokenOf, videoId, type Harness, type Person } from './harness.js'
+import { as, channelId, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
 // Phase 2, the public side: the server functions the site's pages call, and the fields those pages read. Every read is
 // made as a signed-out visitor of the request's site, whoever is looking. Made-up creators, videos and topics.
@@ -69,10 +69,7 @@ beforeAll(async () => {
   ids.beta = await video('Made-up beta', ids.siteB!, {}, 'B')
   await payload.db.collections.videos!.updateOne({ _id: ids.care! }, { $set: { claim: 'made-up-claim' } })
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 
 describe('the public server functions', () => {
   it('the creator list: listed creators of the visitor’s site, public fields only', async () => {

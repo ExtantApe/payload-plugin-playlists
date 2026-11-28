@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AlreadyDecided, reviewVideo, syncCreator } from '../src/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
-import { as, channelId, person, startPayload, stopMongo, tokenOf, videoId, type Harness, type Person } from './harness.js'
+import { as, channelId, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
 // The security read of 5177185 (2026-11-11): internal fields stay with the record's own curators and editors, records
 // can't point across sites, a decided video's claim holds against plain edits, and the smaller fixes. Made-up data.
@@ -45,10 +45,7 @@ beforeAll(async () => {
   ids.shown = String((await payload.create({ collection: 'videos', data: { tenant: 'A', creator: ids.rules, youtubeId: videoId('shown'), title: 'Made-up shown', passedRules: true, source: 'api', ruleKey: 'made-up', channelId: channelId('x') } as never })).id)
   await payload.db.collections.videos!.updateOne({ _id: ids.shown! }, { $set: { claim: `${curator.id}:made-up`, hiddenReason: 'Made-up reason' } })
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 
 describe('B1: internal fields', () => {
   for (const who of ['visitor', 'member'] as const)

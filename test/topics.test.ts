@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { syncCreator, type Classified } from '../src/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
-import { channelId, startPayload, stopMongo, videoId } from './harness.js'
+import { channelId, startPayload, stopHarness, videoId } from './harness.js'
 
 // Topic pages (the site's species pages), with the site's own field names: automatic only for topic playlists, title
 // phrases or single-topic channels, and only for topicKinds; everything else waits for review. Made-up topics.
@@ -32,10 +32,7 @@ beforeAll(async () => {
   payload = h.payload
   for (const n of ['Madeupus one', 'Madeupus two']) topicIds[n] = String((await payload.create({ collection: 'taxa', data: { name: n } as never })).id)
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 
 describe('topic pages', () => {
   it('a single-topic channel puts educational single-topic videos on topic pages; builds and several topics wait for review', async () => {

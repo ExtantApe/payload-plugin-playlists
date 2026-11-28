@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { reviewVideo, sweepGoneVideos, syncCreator } from '../src/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
-import { as, channelId, person, startPayload, stopMongo, tokenOf, videoId, type Harness, type Person } from './harness.js'
+import { as, channelId, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
 // What the sync and the review keep for themselves: a person's write never sets it. Server code and the plugin's own
 // writes still do. Made-up data.
@@ -65,10 +65,7 @@ beforeAll(async () => {
   admin = await person(payload, 'A', 'admin')
   for (const p of [curator, staff, admin]) tokens[p.id] = await tokenOf(payload, p)
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 
 /** The ways a person writes: REST, the Local API with access checked, and the Local API with a person and no access check. */
 const WAYS = ['REST', 'Local API', 'Local API, access overridden'] as const
