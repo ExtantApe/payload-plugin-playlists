@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-11-28: a test database that fails to start
+
+- **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close.
+- **Added** (`test/harnessStart.test.ts`, 5 tests): one taken port, three taken ports, another error with a failing cleanup, a start after a failed one, and the `afterAll` helper. The taken port is real: a spy gives the library a port the test holds on 127.0.0.1, as if another process took it after the library's check. Each test has its own temp folder. The other errors are made up with spies. The four start tests failed on the old harness; the `afterAll` helper is new, so its test wasn't run there. The describe-level `afterAll` blocks have no test of their own.
+- **Not tested:** Linux (this was run on macOS).
+
 ## 2026-11-28: after the rename to Playlists
 
 - **Promises:** the package, factory, types, options key, default usage slug, notice kinds, review view and path, data attributes and context key carry the new name; the old context key gives a write nothing; a site that keeps its ledger with `collections: { usage: 'watchlist-usage' }` keeps today's unit count.

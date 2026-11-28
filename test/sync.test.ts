@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { GONE_TITLE, syncCreator, syncDue, type ClassifyHook, type PlaylistsOptions } from '../src/index.js'
 import { fakeYoutube, type FakeYoutube } from './fakeYoutube.js'
-import { channelId, startPayload, stopMongo, videoId } from './harness.js'
+import { channelId, startPayload, stopHarness, videoId } from './harness.js'
 import { networkCalls } from './setup.js'
 
 // The sync on a made-up YouTube: RSS first, the Data API only when needed, the per-channel rules, the unit ledger, and
@@ -56,10 +56,7 @@ beforeAll(async () => {
   yt = fakeYoutube()
   payload = await start()
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 beforeEach(async () => {
   state = { key: KEY, enabled: true, sleeps: [] }
   yt.reset()

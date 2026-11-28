@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { countWaiting } from '../src/curation.js'
 import { AlreadyDecided, reviewQueueCount, reviewVideo, sendReviewDigest, syncCreator, type PlaylistsNotice } from '../src/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
-import { channelId, person, startPayload, stopMongo, videoId, type Person } from './harness.js'
+import { channelId, person, startPayload, stopHarness, videoId, type Person } from './harness.js'
 
 // Curation: a curator's yes with an atomic claim, the review queue, the daily digest through `notify`, and sync
 // problems told to editors. Made-up people and videos on made-up sites A and B.
@@ -30,10 +30,7 @@ beforeAll(async () => {
   member = await person(payload, 'A')
   pickedId = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up picked', videosDefault: 'picked', channels: [{ handle: '@p' }] } as never })).id)
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 beforeEach(() => {
   notices.length = 0
   enabled = true

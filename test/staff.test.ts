@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { GONE_TITLE, reviewQueueCount, sendReviewDigest, sweepGoneVideos, syncCreator, syncDue, syncNow, type Classified, type PlaylistsNotice } from '../src/index.js'
 import { reviewQueue } from '../src/server/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
-import { channelId, person, startPayload, stopMongo, tokenOf, videoId, type Harness, type Person } from './harness.js'
+import { channelId, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 import { networkCalls } from './setup.js'
 
 // Phase 2, the staff side: Sync now (an editor's button, the same ledger, cap and run lock), the curator's review queue
@@ -83,10 +83,7 @@ beforeAll(async () => {
   ids.pickedA = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up picked A', videosDefault: 'picked', channels: [{ handle: '@pa' }] } as never })).id)
   ids.pickedB = String((await payload.create({ collection: 'creators', data: { tenant: 'B', name: 'Made-up picked B', videosDefault: 'picked', channels: [{ handle: '@pb' }] } as never })).id)
 })
-afterAll(async () => {
-  await payload.destroy()
-  await stopMongo()
-})
+afterAll(() => stopHarness(payload))
 beforeEach(async () => {
   Object.assign(state, { key: KEY, enabled: true, notifyFails: false, slowMs: 0 })
   notices.length = 0

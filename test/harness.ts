@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, handleEndpoints, type Config, type Payload, type PayloadRequest } from 'payload'
@@ -11,16 +15,63 @@ import { playlists, type PlaylistsOptions, type ResolvedOptions } from '../src/i
  * Never a network call: the global fetch throws (test/setup.ts), and YouTube is a fake passed in.
  */
 
-let mongo: MongoMemoryReplSet | null = null
+type Mongo = { set: MongoMemoryReplSet; dbPath: string }
+let mongo: Mongo | null = null
 let n = 0
 
+const START_ATTEMPTS = 3
+/** What the library throws when mongod finds its port taken: it picks a free one, and another process can get there first. */
+const PORT_TAKEN = /Port "\d+" already in use/
+
+/**
+ * The data folder is made here. After a failed launch the library forgets any folder it made itself, and then neither
+ * `stop` nor `cleanup` removes it.
+ */
+async function launch(): Promise<Mongo> {
+  const dbPath = await mkdtemp(join(tmpdir(), 'mongo-mem-'))
+  let set: MongoMemoryReplSet | undefined
+  try {
+    set = new MongoMemoryReplSet({ replSet: { count: 1, storageEngine: 'wiredTiger' }, instanceOpts: [{ dbPath }] })
+    await set.start()
+    return { set, dbPath }
+  } catch (error) {
+    // The caller needs the start error, so a cleanup that fails only warns.
+    const warn = (cleanupError: unknown) => console.warn(`Cleaning up after a failed MongoDB start: ${String(cleanupError)}`)
+    await set?.stop({ doCleanup: true, force: true }).catch(warn)
+    await removeData(dbPath).catch(warn)
+    throw error
+  }
+}
+/** Retries cover a mongod that is still on its way out. */
+const removeData = (dbPath: string) => rm(dbPath, { recursive: true, force: true, maxRetries: 5 })
+
 export async function startMongo() {
-  mongo ??= await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
-  return mongo
+  for (let attempt = 1; !mongo; attempt++) {
+    try {
+      mongo = await launch()
+    } catch (error) {
+      if (attempt >= START_ATTEMPTS || !PORT_TAKEN.test(String(error))) throw error
+    }
+  }
+  return mongo.set
 }
 export async function stopMongo() {
-  await mongo?.stop()
+  const running = mongo
   mongo = null
+  if (!running) return
+  try {
+    await running.set.stop()
+  } finally {
+    await removeData(running.dbPath)
+  }
+}
+/** For `afterAll`: `payload` is missing when setup failed, and MongoDB stops even if closing Payload throws. */
+export async function stopHarness(payload: Payload | undefined) {
+  try {
+    await payload?.destroy()
+  } finally {
+    await stopMongo()
+  }
 }
 
 type U = { site?: string; role?: string } | null | undefined
