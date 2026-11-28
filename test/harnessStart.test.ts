@@ -1,23 +1,28 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
-import { createServer, type AddressInfo, type Server } from 'node:net'
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { MongoInstance, MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server'
+import { MongoInstance, MongoMemoryReplSet } from 'mongodb-memory-server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { startMongo, stopHarness, stopMongo } from './harness.js'
 
 // A start that fails leaves nothing behind. The temp folder points at one made for each test, so whatever is left in it
 // came from that test, whatever else is using the machine's temp folder.
+//
+// No test here launches a mongod that is meant to fail. A real one on a taken port leaves a socket in /tmp, and after
+// "address already in use" the library stops the instance in the background, which can send `shutdown` to whatever
+// holds that port (mongodb-memory-server-core 11.3.0, lib/util/MongoInstance.js, the instanceError listener in the
+// constructor and `stop`). So a taken port is faked before any process starts.
 
-let root: string
-let tmpBefore: string | undefined
-let occupier: Server | null = null
+let root: string | undefined
+let tmpBefore: { value: string | undefined } | undefined
 
 beforeEach(async () => {
+  root = undefined
+  tmpBefore = undefined
   root = await mkdtemp(join(tmpdir(), 'harness-start-'))
-  tmpBefore = process.env.TMPDIR
+  tmpBefore = { value: process.env.TMPDIR }
   process.env.TMPDIR = root
   expect(tmpdir()).toBe(root)
 })
@@ -26,50 +31,47 @@ afterEach(async () => {
   try {
     await stopMongo()
   } finally {
-    if (occupier) await new Promise((done) => occupier!.close(done))
-    occupier = null
-    if (tmpBefore === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = tmpBefore
-    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    if (tmpBefore) {
+      if (tmpBefore.value === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = tmpBefore.value
+    }
+    if (root) await rm(root, { recursive: true, force: true, maxRetries: 5 })
   }
 })
 
-/** Holds a port on 127.0.0.1 and hangs up on whoever connects. */
-async function takenPort() {
-  occupier = createServer((socket) => socket.destroy())
-  await new Promise<void>((done, fail) => occupier!.once('error', fail).listen(0, '127.0.0.1', done))
-  return (occupier.address() as AddressInfo).port
-}
+const left = () => readdir(root!)
 
 /**
- * The library picks a free port and mongod binds it later. This is another process taking it in between: the first
- * `times` picks get a port that's already held.
+ * The first `times` launches fail the way a taken port does, before mongod is spawned, so there is no process, socket
+ * or background stop. The message is the library's own: `Port "${this.instanceOpts.port}" already in use`, emitted
+ * when mongod prints "address already in use" (mongodb-memory-server-core 11.3.0, lib/util/MongoInstance.js,
+ * `stdoutHandler`). Later launches are real.
  */
-async function loseThePort(times = Infinity) {
-  const port = await takenPort()
-  const proto = MongoMemoryServer.prototype as unknown as { getNewPort: (p?: number) => Promise<number> }
-  const real = proto.getNewPort
-  let picks = 0
-  return vi.spyOn(proto, 'getNewPort').mockImplementation(function (this: unknown, p) {
-    return ++picks <= times ? Promise.resolve(port) : real.call(this, p)
+function loseThePort(times = Infinity) {
+  const real = MongoInstance.prototype.start
+  let launches = 0
+  return vi.spyOn(MongoInstance.prototype, 'start').mockImplementation(function (this: MongoInstance) {
+    return ++launches <= times ? Promise.reject(new Error(`Port "${this.instanceOpts.port}" already in use`)) : real.call(this)
   })
 }
 
 describe('starting the test database', () => {
   it('tries again when the port was taken, and nothing is left after the stop', async () => {
-    const picks = await loseThePort(1)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const launches = loseThePort(1)
     const mongo = await startMongo()
     expect(mongo.state).toBe('running')
-    expect(picks).toHaveBeenCalledTimes(2)
+    expect(launches).toHaveBeenCalledTimes(2)
     await stopMongo()
-    expect(await readdir(root)).toEqual([])
+    expect(await left()).toEqual([])
   })
 
-  it('gives up after three taken ports, says why, and leaves nothing', async () => {
-    const picks = await loseThePort()
+  it('gives up after three taken ports, says why, and leaves no data folder', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const launches = loseThePort()
     await expect(startMongo()).rejects.toThrow(/Port "\d+" already in use/)
-    expect(picks).toHaveBeenCalledTimes(3)
-    expect(await readdir(root)).toEqual([])
+    expect(await left()).toEqual([])
+    expect(launches).toHaveBeenCalledTimes(3)
   })
 
   it('does not try again after any other error, and a failing cleanup does not hide it', async () => {
@@ -79,7 +81,7 @@ describe('starting the test database', () => {
     await expect(startMongo()).rejects.toThrow('A made-up start failure.')
     expect(launches).toHaveBeenCalledTimes(1)
     expect(warned.mock.calls.flat().join(' ')).toContain('A made-up cleanup failure.')
-    expect(await readdir(root)).toEqual([])
+    expect(await left()).toEqual([])
   })
 
   it('starts afresh after a failed start', async () => {
@@ -88,7 +90,13 @@ describe('starting the test database', () => {
     await expect(startMongo()).rejects.toThrow('A made-up start failure.')
     expect((await startMongo()).state).toBe('running')
     await stopMongo()
-    expect(await readdir(root)).toEqual([])
+    expect(await left()).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('gives mongod no Unix socket, so a launch that fails for real leaves none in /tmp', async () => {
+    const mongo = await startMongo()
+    const port = mongo.servers[0]!.instanceInfo!.port
+    await expect(access(`/tmp/mongodb-${port}.sock`)).rejects.toThrow(/ENOENT/)
   })
 
   it('stops the database after a failed setup, with no Payload or one that fails to close', async () => {
@@ -99,6 +107,6 @@ describe('starting the test database', () => {
     const broken = { destroy: () => Promise.reject(new Error('A made-up close failure.')) }
     await expect(stopHarness(broken as never)).rejects.toThrow('A made-up close failure.')
     expect(second.state).toBe('stopped')
-    expect(await readdir(root)).toEqual([])
+    expect(await left()).toEqual([])
   })
 })

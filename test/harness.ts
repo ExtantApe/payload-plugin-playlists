@@ -22,6 +22,11 @@ let n = 0
 const START_ATTEMPTS = 3
 /** What the library throws when mongod finds its port taken: it picks a free one, and another process can get there first. */
 const PORT_TAKEN = /Port "\d+" already in use/
+/**
+ * The harness connects over TCP only. Without a Unix socket, a mongod that fails on a taken port leaves no
+ * /tmp/mongodb-<port>.sock behind (mongod's `--nounixsocket`; Windows has no such socket).
+ */
+const NO_SOCKET = process.platform === 'win32' ? [] : ['--nounixsocket']
 
 /**
  * The data folder is made here. After a failed launch the library forgets any folder it made itself, and then neither
@@ -31,7 +36,7 @@ async function launch(): Promise<Mongo> {
   const dbPath = await mkdtemp(join(tmpdir(), 'mongo-mem-'))
   let set: MongoMemoryReplSet | undefined
   try {
-    set = new MongoMemoryReplSet({ replSet: { count: 1, storageEngine: 'wiredTiger' }, instanceOpts: [{ dbPath }] })
+    set = new MongoMemoryReplSet({ replSet: { count: 1, storageEngine: 'wiredTiger' }, instanceOpts: [{ dbPath, args: NO_SOCKET }] })
     await set.start()
     return { set, dbPath }
   } catch (error) {
