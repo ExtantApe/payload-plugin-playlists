@@ -143,8 +143,11 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
       await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: ownWrite(req), context: { [TITLE_MATCH]: context }, depth: 0 })
       result.shown++
     } catch (error) {
-      if (error instanceof NotLiftable) result.refused.push({ id, reason: error.message })
-      else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me) })
+      if (error instanceof NotLiftable) {
+        // The same person's other request may have shown it a moment ago.
+        const mine = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me)) === 'Already shown.'
+        result.refused.push({ id, reason: mine ? 'Already shown.' : error.message })
+      } else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me) })
       else {
         // Writes already made stay made, and the answer says which ones were not.
         payload.logger?.error?.({ err: error, msg: `Playlists: showing a title match failed for video ${id}` })
