@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
 import { Player } from '../client/Player.js'
+import { creatorDisplayName, creatorFullName, type NamedCreator } from '../names.js'
 import type { CreatorCard, CreatorListData, CreatorPageData, ShowCard, VideoCard, VideoPageData, VideosData } from '../server/public.js'
 import { isError, type Result } from '../server/result.js'
 import { clock, clockWords, day, LINK_TARGET } from '../ui.js'
@@ -128,6 +129,22 @@ function ShowBadge({ show, creatorSlug, slots }: { show: NonNullable<VideoCard['
   )
 }
 
+/**
+ * A creator's name in a tight space. With a short name, that is what's seen; the full name is the hover text and what
+ * a screen reader says. Without one, the full name is plain text.
+ */
+export function CreatorName({ creator }: { creator: NamedCreator }) {
+  const shown = creatorDisplayName(creator)
+  const full = creatorFullName(creator)
+  if (!full) return <>{shown}</>
+  return (
+    <span className="wl-creator-name" title={full}>
+      <span aria-hidden="true">{shown}</span>
+      <span style={SR}>{full}</span>
+    </span>
+  )
+}
+
 const GRID = { listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '1.5rem 1rem', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 17rem), 1fr))' } as const
 
 /** The video grid: a list of cards, each a link to the video's page. `headingLevel` is the cards' heading level. */
@@ -151,7 +168,7 @@ export function VideoGrid({ videos, slots, headingLevel = 2, showCreator = true 
                   <span className="wl-sr" style={SR}>
                     {t.by}{' '}
                   </span>
-                  {v.creator.name}
+                  <CreatorName creator={v.creator} />
                 </a>
               ) : null}
               {v.show ? <ShowBadge show={v.show} creatorSlug={v.creator?.slug ?? null} slots={slots} /> : null}
@@ -211,10 +228,11 @@ function CreatorSummary({ creator, slots, link }: { creator: CreatorCard; slots:
         {link ? (
           <h2 style={{ fontSize: '1.125rem', margin: 0 }}>
             <a href={slots.paths.creator(creator.slug)} style={LINK_TARGET}>
-              {creator.name}
+              <CreatorName creator={creator} />
             </a>
           </h2>
         ) : null}
+        {creator.comingSoon ? <Badge>{t.comingSoon}</Badge> : null}
       </div>
       {creator.bio ? <p>{creator.bio}</p> : null}
       {creator.website || creator.channels.some((c) => c.channelId) ? (
@@ -361,7 +379,7 @@ export function VideoPage({ result, slots, loadOnClick = true }: { result: Resul
             {v.creator ? (
               <a href={slots.paths.creator(v.creator.slug)} style={LINK_TARGET}>
                 <span style={SR}>{t.by} </span>
-                {v.creator.name}
+                <CreatorName creator={v.creator} />
               </a>
             ) : null}
             {v.show ? <ShowBadge show={v.show} creatorSlug={v.creator?.slug ?? null} slots={slots} /> : null}

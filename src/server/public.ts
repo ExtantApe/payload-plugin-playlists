@@ -3,6 +3,7 @@ import type { PayloadRequest, Where } from 'payload'
 import { idOf } from '../access.js'
 import { topicNames } from '../collections.js'
 import { isVideoId, youtubeImage } from '../ids.js'
+import { SHORT_NAME_MAX } from '../names.js'
 import { showOfVideo, showsOf, showWhere, siteDisplayOf, type CreatorShows, type Show, type ShowsDisplay } from '../shows.js'
 import type { Option, ResolvedOptions } from '../types.js'
 import { PageError, serve, whole, type Result } from './result.js'
@@ -22,6 +23,8 @@ export type ShowCard = { slug: string; name: string; kind: 'podcast' | 'show'; l
 export type CreatorCard = {
   id: string
   name: string
+  /** The curators' short name for tight spaces, or null. Show it with `creatorDisplayName`. */
+  shortName: string | null
   slug: string
   bio: string | null
   avatar: string | null
@@ -29,6 +32,8 @@ export type CreatorCard = {
   channels: { handle: string; title: string | null; channelId: string | null }[]
   /** Its podcasts and shows that have an entry of their own: those with a video showing, and those marked coming soon. */
   shows: ShowCard[]
+  /** `true` only for a creator marked Coming soon with no video showing. */
+  comingSoon: boolean
 }
 export type VideoCard = {
   id: string
@@ -43,7 +48,7 @@ export type VideoCard = {
   kindLabel: string | null
   /** From YouTube; `false` means the page links out instead of embedding. */
   embeddable: boolean | null
-  creator: { id: string; name: string; slug: string } | null
+  creator: { id: string; name: string; shortName: string | null; slug: string } | null
   /** The podcast or show this is an episode of, for its badge. `own`: it has an entry of its own. */
   show: { slug: string; name: string; logo: string | null; own: boolean } | null
 }
@@ -64,6 +69,7 @@ export function visitorOf(req: PayloadRequest): PayloadRequest {
 
 type Doc = Record<string, unknown>
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const shortNameOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, SHORT_NAME_MAX) : null)
 const httpLink = (v: unknown): string | null => {
   try {
     const u = new URL(String(v ?? ''))
@@ -73,16 +79,18 @@ const httpLink = (v: unknown): string | null => {
   }
 }
 
-function creatorCard(c: Doc, shows: ShowCard[]): CreatorCard {
+function creatorCard(c: Doc, shows: ShowCard[], hasVideos: boolean): CreatorCard {
   return {
     id: String(c.id),
     name: String(c.name ?? ''),
+    shortName: shortNameOf(c.shortName),
     slug: String(c.slug ?? ''),
     bio: str(c.bio),
     avatar: youtubeImage(str(c.avatar)),
     website: httpLink(c.website),
     channels: (Array.isArray(c.channels) ? (c.channels as Doc[]) : []).map((ch) => ({ handle: String(ch.handle ?? ''), title: str(ch.title), channelId: str(ch.channelId) })),
     shows,
+    comingSoon: c.comingSoon === true && !hasVideos,
   }
 }
 
@@ -100,7 +108,7 @@ function videoCard(o: ResolvedOptions, v: Doc, display: ShowsDisplay): VideoCard
     kind,
     kindLabel: kind ? (o.kinds.find((k) => k.value === kind)?.label ?? null) : null,
     embeddable: typeof v.embeddable === 'boolean' ? v.embeddable : null,
-    creator: c && c.name ? { id: String(c.id), name: String(c.name), slug: String(c.slug ?? '') } : null,
+    creator: c && c.name ? { id: String(c.id), name: String(c.name), shortName: shortNameOf(c.shortName), slug: String(c.slug ?? '') } : null,
     show: show ? { slug: show.slug, name: show.name, logo: show.logo, own: show.display === 'own' } : null,
   }
 }
@@ -118,9 +126,9 @@ async function orNothing<T extends { docs: unknown[] }>(read: Promise<T>): Promi
   }
 }
 
-const CREATOR_SELECT = { name: true, slug: true, bio: true, avatar: true, website: true, channels: true, shows: true, showsDisplay: true }
+const CREATOR_SELECT = { name: true, shortName: true, slug: true, bio: true, avatar: true, website: true, channels: true, comingSoon: true, shows: true, showsDisplay: true }
 /** What a video's creator is read with: its name and link, and its shows for the video's badge. */
-const CREATOR_IN_VIDEO = { name: true, slug: true, channels: true, shows: true, showsDisplay: true }
+const CREATOR_IN_VIDEO = { name: true, shortName: true, slug: true, channels: true, shows: true, showsDisplay: true }
 /** A show's stored logo and cover are read as the media record's address and type, nothing else. */
 const mediaPopulate = (o: ResolvedOptions) => (o.showsMedia ? { [o.showsMedia.collection]: { url: true, mimeType: true } } : {})
 /** One level more when shows keep their pictures in the media collection, so a creator's shows come with them. */
@@ -178,13 +186,38 @@ async function videosWhere(o: ResolvedOptions, visitor: PayloadRequest, where: W
   return { videos: (r.docs as unknown as Doc[]).map((v) => videoCard(o, v, display)), page: r.page ?? page, pages: r.totalPages, total: r.totalDocs }
 }
 
-/** The site's listed creators, in the curators' order, each with its podcasts and shows that have an entry of their own. */
+/**
+ * The creators with at least one video a visitor can see. Read as the visitor, through the videos' own read access,
+ * so a hidden video, one waiting for a curator's yes and another site's video never count.
+ */
+async function creatorsWithVideos(o: ResolvedOptions, visitor: PayloadRequest): Promise<Set<string>> {
+  try {
+    const r = await visitor.payload.findDistinct({ collection: o.collections.videos as never, field: 'creator' as never, limit: 0, depth: 0, overrideAccess: false, req: visitor })
+    return new Set((r.values as unknown as Doc[]).map((v) => idOf(v.creator)).filter((id): id is string => id !== null))
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 403) return new Set()
+    throw error
+  }
+}
+
+/**
+ * The site's listed creators, in the curators' order, each with its podcasts and shows that have an entry of their
+ * own. A creator with no video showing is left out unless marked Coming soon (`listing.hideEmpty: false` lists them all).
+ */
 export function listCreators(req: PayloadRequest): Promise<Result<CreatorListData>> {
   return serve(req, async (o) => {
     const visitor = visitorOf(req)
     const display = await siteDisplayOf(o, visitor)
     const { docs } = await orNothing(visitor.payload.find({ collection: o.collections.creators, sort: '_order', pagination: false, depth: depthFor(o, 0), overrideAccess: false, req: visitor, select: CREATOR_SELECT as never, populate: mediaPopulate(o) as never }))
-    return { creators: await Promise.all((docs as unknown as Doc[]).map(async (c) => creatorCard(c, listed(await ownEntries(o, visitor, c, display))))) }
+    if (!docs.length) return { creators: [] }
+    const withVideos = await creatorsWithVideos(o, visitor)
+    const cards = await Promise.all(
+      (docs as unknown as Doc[]).map(async (c) => {
+        const has = withVideos.has(String(c.id))
+        return { card: creatorCard(c, listed(await ownEntries(o, visitor, c, display)), has), has }
+      }),
+    )
+    return { creators: cards.filter((c) => !o.hideEmpty || c.has || c.card.comingSoon).map((c) => c.card) }
   })
 }
 
@@ -210,7 +243,7 @@ export function listVideos(req: PayloadRequest, input: { page?: unknown; perPage
 }
 
 /**
- * One creator, by slug, with their videos. An unlisted creator and one that doesn't exist get the same answer. The
+ * One creator, by slug, with their videos. A listed creator with no video showing still has a page. An unlisted creator and one that doesn't exist get the same answer. The
  * episodes of a podcast or show with an entry of its own are left out here; `show` (its slug) asks for that entry's
  * page instead. An entry that isn't listed, a hidden one included, gets the same answer as one that doesn't exist.
  */
@@ -229,7 +262,7 @@ export function getCreator(req: PayloadRequest, input: { slug?: unknown; show?: 
       if (!chosen) throw new PageError('notFound')
     }
     const list = await videosWhere(o, visitor, [{ creator: { equals: idOf(creator.id) } }, ...showWhere(entries.map((e) => e.show), chosen?.show ?? null)], input, display)
-    return { ...list, creator: creatorCard(creator, listed(entries)), show: chosen ? showCard(chosen.show, chosen.has) : null }
+    return { ...list, creator: creatorCard(creator, listed(entries), list.total > 0 || entries.some((e) => e.has)), show: chosen ? showCard(chosen.show, chosen.has) : null }
   })
 }
 

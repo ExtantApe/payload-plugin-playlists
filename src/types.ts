@@ -114,6 +114,11 @@ export type PlaylistsOptions = {
     urgentAt?: number
   }
   goneVideos?: { mode?: GoneVideos; clearAfterDays?: number }
+  /**
+   * The creator list. `hideEmpty` (default `true`) leaves out a creator with no video showing, unless the creator is
+   * marked Coming soon. `false` lists every listed creator.
+   */
+  listing?: { hideEmpty?: boolean }
   /** Sync now: minutes a creator rests after any sync before a person can start another. Default 10; 0 turns it off. */
   syncNow?: { cooldownMinutes?: number }
   kinds?: Option[]
@@ -186,6 +191,7 @@ export type ResolvedOptions = PlaylistsOptions & {
   /** `shows.media`, checked, with its site field filled in. Null without it. */
   showsMedia: { collection: string; siteField: string | null; data?: NonNullable<NonNullable<PlaylistsOptions['shows']>['media']>['data'] } | null
   coverHosts: string[]
+  hideEmpty: boolean
 }
 
 export type { Field }

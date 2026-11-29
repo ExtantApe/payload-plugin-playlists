@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
-import { generateKeyBetween } from 'payload/shared'
+import { generateKeyBetween, text as validateText } from 'payload/shared'
 
 import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, OtherSiteImage } from './errors.js'
@@ -9,6 +9,7 @@ import { noCopy } from './noCopy.js'
 import { reviewEndpoint, syncNowEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
+import { SHORT_NAME_MAX } from './names.js'
 import { channelIdOf, computeShown, isVideoId, playlistIdOf, showCover, youtubeImage } from './rules.js'
 import { validateFeed } from './shows.js'
 import type { ResolvedOptions } from './types.js'
@@ -28,9 +29,9 @@ export function curatorFields(o: ResolvedOptions): string[] {
 }
 
 /** The fields a curator may change on a creator of their site; everything else needs an editor. */
-export const CREATOR_CURATOR_FIELDS = ['shows', 'showsDisplay']
-/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
-export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = {}
+export const CREATOR_CURATOR_FIELDS = ['shortName', 'comingSoon']
+/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved; that takes an editor. */
+export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['comingSoon'] }
 
 /**
  * Fields the public never reads, filters or sorts on: only an admin and the record's own site's curators and editors.
@@ -88,6 +89,9 @@ export const topicNames = (o: ResolvedOptions) => ({
   rule: o.topics?.playlistRule ?? 'topic',
 })
 
+/** Spaces at either end are dropped before the length is checked; a blank value is stored as none. */
+const trimmed: FieldHook = ({ value }) => (typeof value === 'string' ? value.trim() || null : value)
+
 const imageOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : youtubeImage(String(value)))
 /** A show's cover link: YouTube's image hosts only, and never an episode's video thumbnail. */
 const coverOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : showCover(String(value)))
@@ -121,8 +125,11 @@ function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
   const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
   return sameDeep(strip(a), strip(b))
 }
-/** Left out when a curator's change is compared: the record's id and the time Payload stamps on every save. */
-const SYSTEM_KEYS = new Set(['id', '_id', 'updatedAt'])
+/**
+ * Keys Payload sets on every write, left out of a curator's comparison. `createdAt` and `_order` aren't among them:
+ * a curator who sends either must send the stored value, so a record's age and its place in the list stay with editors.
+ */
+const PAYLOAD_SET_KEYS = new Set(['id', '_id', 'updatedAt'])
 
 /**
  * People only write to their own sites: a new record goes on a site the writer edits, and a record's site never
@@ -146,7 +153,7 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
       // A curator, not an editor of this site: only the curators' own fields may change.
       const allowed = new Set(curatorMay(o))
       for (const [k, v] of Object.entries(data)) {
-        if (allowed.has(k) || SYSTEM_KEYS.has(k) || k === field) continue
+        if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
         const inRows = rowFields[k]
         if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
         throw new Forbidden(req.t)
@@ -474,13 +481,23 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
-    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'listed', 'videosDefault', 'lastSyncedAt'] },
+    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
     // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
     access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
     orderable: true,
     defaultSort: '_order',
     fields: [
       { name: 'name', type: 'text', required: true },
+      {
+        name: 'shortName',
+        label: 'Short name',
+        type: 'text',
+        maxLength: SHORT_NAME_MAX,
+        hooks: { beforeValidate: [trimmed] },
+        // Text only: anything else is refused here, before it can reach the database.
+        validate: ((value: unknown, args: never) => (value === null || value === undefined || typeof value === 'string' ? validateText(value as string, args) : 'A short name is text.')) as never,
+        admin: { description: 'Optional. Cards and bylines show it in place of the full name. The full name stays as hover text and for screen readers.' },
+      },
       slugField({ useAsSlug: 'name' }),
       {
         type: 'row',
@@ -508,6 +525,13 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         type: 'checkbox',
         defaultValue: false,
         admin: { description: 'The creator asked not to be featured: the sync stops and nothing of theirs shows. Only a person can clear it.' },
+      },
+      {
+        name: 'comingSoon',
+        label: 'Coming soon',
+        type: 'checkbox',
+        defaultValue: false,
+        admin: { description: 'Lists this creator before any of their videos are showing, marked Coming soon. Once a video of theirs shows, public answers leave the mark off; the box stays as set until someone clears it.' },
       },
       { name: 'doNotFeatureNote', label: 'Why, and when they asked', type: 'textarea', admin: { condition: (_, s) => Boolean(s?.doNotFeature) } },
       {

@@ -220,19 +220,27 @@ describe('the public lists', () => {
 })
 
 describe('who may change a show', () => {
-  it('a curator of the site adds a show by its link, sets its display, logo and coming-soon mark, and changes nothing else', async () => {
+  it('an editor adds a show by its link and sets its display and logo; a curator only ticks coming soon on a row that’s there', async () => {
     const id = await creator('Made-up Epsilon', { shows: [] })
-    const logo = await media('A', 'curator-logo')
-    const r = await update(id, { shows: [{ playlist: 'https://www.youtube.com/playlist?list=PLadded', name: 'Made-up added', display: 'own', comingSoon: true, logoUpload: logo, feed: 'https://feeds.example.test/added.xml' }], showsDisplay: 'keep' }, curator)
-    expect(r.shows[0]).toMatchObject({ playlist: 'PLadded', name: 'Made-up added', comingSoon: true, logoUpload: logo, feed: 'https://feeds.example.test/added.xml' })
+    const logo = await media('A', 'editor-logo')
+    const added = { playlist: 'https://www.youtube.com/playlist?list=PLadded', name: 'Made-up added', display: 'own', logoUpload: logo, feed: 'https://feeds.example.test/added.xml' }
+    await expect(update(id, { shows: [added] }, curator)).rejects.toThrow(/not allowed/)
+    const r = await update(id, { shows: [added], showsDisplay: 'keep' }, staff)
+    expect(r.shows[0]).toMatchObject({ playlist: 'PLadded', name: 'Made-up added', comingSoon: false, logoUpload: logo, feed: 'https://feeds.example.test/added.xml' })
     expect(r.showsDisplay).toBe('keep')
+    const rows = (await creatorDoc(id)).shows as Doc[]
+    await expect(update(id, { showsDisplay: 'own' }, curator)).rejects.toThrow(/not allowed/)
+    await expect(update(id, { shows: rows.map((x) => ({ ...x, display: 'hide' })) }, curator)).rejects.toThrow(/not allowed/)
+    await expect(update(id, { shows: [] }, curator)).rejects.toThrow(/not allowed/)
+    const ticked = await update(id, { shows: rows.map((x) => ({ ...x, comingSoon: true })) }, curator)
+    expect(ticked.shows[0]).toMatchObject({ playlist: 'PLadded', display: 'own', comingSoon: true })
     await expect(update(id, { name: 'Made-up renamed' }, curator)).rejects.toThrow(/not allowed/)
     await expect(update(id, { listed: false }, curator)).rejects.toThrow(/not allowed/)
     // Only the id and the save time are left out of the comparison: a creation date or a place in the order is refused.
     await expect(update(id, { createdAt: '2020-01-01T00:00:00.000Z' }, curator)).rejects.toThrow(/not allowed/)
     await expect(update(id, { _order: 'a0' }, curator)).rejects.toThrow(/not allowed/)
     const same = await creatorDoc(id)
-    await update(id, { createdAt: same.createdAt, _order: same._order, showsDisplay: 'own' }, curator)
+    await update(id, { createdAt: same.createdAt, _order: same._order, comingSoon: true }, curator)
   })
 
   it('only an editor sets the stored cover, and nobody but the sync sets what it found', async () => {
@@ -240,10 +248,10 @@ describe('who may change a show', () => {
     const cover = await media('A', 'zeta-cover')
     const row = () => creatorDoc(id).then((c) => (c.shows as Doc[])[0]!)
     const rowId = (await row()).id
-    await update(id, { shows: [{ id: rowId, playlist: 'PLzeta', name: 'Made-up zeta', coverUpload: cover, detected: true, coverFrom: 'https://feeds.example.test/forged.xml' }] }, curator)
+    await expect(update(id, { shows: [{ id: rowId, playlist: 'PLzeta', name: 'Made-up zeta', coverUpload: cover }] }, curator)).rejects.toThrow(/not allowed/)
     const none = (r: Doc) => [r.coverUpload ?? null, r.detected ?? false, r.coverFrom ?? null]
     expect(none(await row())).toEqual([null, false, null])
-    await update(id, { shows: [{ id: rowId, playlist: 'PLzeta', name: 'Made-up zeta', coverUpload: cover, detected: true }] }, staff)
+    await update(id, { shows: [{ id: rowId, playlist: 'PLzeta', name: 'Made-up zeta', coverUpload: cover, detected: true, coverFrom: 'https://feeds.example.test/forged.xml' }] }, staff)
     expect(none(await row())).toEqual([cover, false, null])
     // A row pointed at a different playlist starts over.
     await update(id, { shows: [{ id: rowId, playlist: 'PLelse', name: 'Made-up zeta', coverUpload: cover }] }, staff)
@@ -343,7 +351,7 @@ describe('the sync finds podcasts and stores covers', () => {
 
   it('a person’s row keeps what the person set, and a found row a person removed stays removed', async () => {
     const kept = (await rows()).filter((r) => r.playlist !== 'PLpod')
-    await update(id, { shows: [...kept, { playlist: 'https://www.youtube.com/playlist?list=PLplain', name: 'Made-up chosen name', kind: 'show', display: 'keep' }] }, curator)
+    await update(id, { shows: [...kept, { playlist: 'https://www.youtube.com/playlist?list=PLplain', name: 'Made-up chosen name', kind: 'show', display: 'keep' }] }, staff)
     expect((await creatorDoc(id)).syncState.removedShows).toEqual(['PLpod'])
     yt.reset()
     await syncCreator(payload, id, { now: day(1), full: true })
@@ -358,7 +366,7 @@ describe('the sync finds podcasts and stores covers', () => {
     const feed = 'https://feeds.example.test/made-up.xml'
     net.answer(feed, { type: 'application/rss+xml', body: '<rss><channel><itunes:image href="https://covers.example.test/made-up.png"/><item><itunes:image href="https://covers.example.test/episode.png"/></item></channel></rss>' })
     net.answer('https://covers.example.test/made-up.png', { type: 'image/png', body: PNG })
-    const withFeed = async (url: string) => update(id, { shows: (await rows()).map((r) => (r.playlist === 'PLplain' ? { ...r, feed: url } : r)) }, curator)
+    const withFeed = async (url: string) => update(id, { shows: (await rows()).map((r) => (r.playlist === 'PLplain' ? { ...r, feed: url } : r)) }, staff)
     await withFeed(feed)
     await syncCreator(payload, id, { now: day(2), full: true })
     const row = await rowOf('PLplain')
@@ -386,7 +394,7 @@ describe('the sync finds podcasts and stores covers', () => {
     yt.playlist('PLmine', 'Made-up mine', [], { channel: CH, podcast: true, cover: 'https://yt3.googleusercontent.com/made-up-mine' })
     net.answer('https://yt3.googleusercontent.com/made-up-mine', { type: 'image/png', body: PNG })
     const logo = await media('A', 'own-logo')
-    await update(id, { shows: [...(await rows()), { playlist: 'PLmine', name: 'Made-up mine', logoUpload: logo }] }, curator)
+    await update(id, { shows: [...(await rows()), { playlist: 'PLmine', name: 'Made-up mine', logoUpload: logo }] }, staff)
     net.reset()
     await syncCreator(payload, id, { now: day(10), full: true })
     expect(await rowOf('PLmine')).toMatchObject({ logoUpload: logo })
