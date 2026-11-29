@@ -202,6 +202,10 @@ Things it can work with, all optional and wired by the site:
 - **AI Budget:** wrap your `classify` with its budget check. Over budget, videos wait unclassified, so they don't show.
 - **A multi-tenant plugin:** it adds the site field; Playlists reads it through `scope`.
 
+**Needs:** Payload `^3.92.0` as a peer dependency, with `@payloadcms/next` `^3.92.0` and React `^19.0.0` optional. No other EXTANT APE plugin is required.
+
+**Color Theory:** no direct link. Its pages bring no colors of their own and take your site's CSS, so a site styled with Color Theory's `--palette-*` tokens styles them too. The player is a black video frame.
+
 ## License
 
 MIT. Copyright (c) 2026 EXTANT APE.
