@@ -382,7 +382,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
-    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
+    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
     // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
     access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
     orderable: true,
@@ -426,6 +426,13 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         type: 'checkbox',
         defaultValue: false,
         admin: { description: 'The creator asked not to be featured: the sync stops and nothing of theirs shows. Only a person can clear it.' },
+      },
+      {
+        name: 'comingSoon',
+        label: 'Coming soon',
+        type: 'checkbox',
+        defaultValue: false,
+        admin: { description: 'Lists this creator before any of their videos are showing, marked Coming soon. Once a video of theirs shows, public answers leave the mark off; the box stays as set until someone clears it.' },
       },
       { name: 'doNotFeatureNote', label: 'Why, and when they asked', type: 'textarea', admin: { condition: (_, s) => Boolean(s?.doNotFeature) } },
       {
@@ -474,6 +481,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
               { name: 'detected', label: 'Found by the sync', type: 'checkbox', admin: { width: '15%', readOnly: true } },
             ],
           },
+          { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet. Stored and readable now; the pages use it once shows have their own entries.' } },
         ],
       },
       { name: 'channels', type: 'array', minRows: 1, fields: channelFields },

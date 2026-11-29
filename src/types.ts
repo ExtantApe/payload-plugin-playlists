@@ -112,6 +112,11 @@ export type PlaylistsOptions = {
     urgentAt?: number
   }
   goneVideos?: { mode?: GoneVideos; clearAfterDays?: number }
+  /**
+   * The creator list. `hideEmpty` (default `true`) leaves out a creator with no video showing, unless the creator is
+   * marked Coming soon. `false` lists every listed creator.
+   */
+  listing?: { hideEmpty?: boolean }
   /** Sync now: minutes a creator rests after any sync before a person can start another. Default 10; 0 turns it off. */
   syncNow?: { cooldownMinutes?: number }
   kinds?: Option[]
@@ -152,6 +157,7 @@ export type ResolvedOptions = PlaylistsOptions & {
   videosDefault: 'rules' | 'picked'
   descriptionChars: number
   adminReviewPath: string
+  hideEmpty: boolean
 }
 
 export type { Field }
