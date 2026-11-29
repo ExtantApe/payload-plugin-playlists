@@ -3,6 +3,7 @@ import type { PayloadRequest, Where } from 'payload'
 import { idOf } from '../access.js'
 import { topicNames } from '../collections.js'
 import { isVideoId, youtubeImage } from '../ids.js'
+import { SHORT_NAME_MAX } from '../names.js'
 import type { Option, ResolvedOptions } from '../types.js'
 import { PageError, serve, whole, type Result } from './result.js'
 
@@ -19,11 +20,15 @@ import { PageError, serve, whole, type Result } from './result.js'
 export type CreatorCard = {
   id: string
   name: string
+  /** The curators' short name for tight spaces, or null. Show it with `creatorDisplayName`. */
+  shortName: string | null
   slug: string
   bio: string | null
   avatar: string | null
   website: string | null
   channels: { handle: string; title: string | null; channelId: string | null }[]
+  /** `true` only for a creator marked Coming soon with no video showing. */
+  comingSoon: boolean
 }
 export type VideoCard = {
   id: string
@@ -38,7 +43,7 @@ export type VideoCard = {
   kindLabel: string | null
   /** From YouTube; `false` means the page links out instead of embedding. */
   embeddable: boolean | null
-  creator: { id: string; name: string; slug: string } | null
+  creator: { id: string; name: string; shortName: string | null; slug: string } | null
 }
 export type VideoList = { videos: VideoCard[]; page: number; pages: number; total: number }
 export type CreatorListData = { creators: CreatorCard[] }
@@ -56,6 +61,7 @@ export function visitorOf(req: PayloadRequest): PayloadRequest {
 
 type Doc = Record<string, unknown>
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const shortNameOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, SHORT_NAME_MAX) : null)
 const httpLink = (v: unknown): string | null => {
   try {
     const u = new URL(String(v ?? ''))
@@ -65,15 +71,17 @@ const httpLink = (v: unknown): string | null => {
   }
 }
 
-function creatorCard(c: Doc): CreatorCard {
+function creatorCard(c: Doc, hasVideos: boolean): CreatorCard {
   return {
     id: String(c.id),
     name: String(c.name ?? ''),
+    shortName: shortNameOf(c.shortName),
     slug: String(c.slug ?? ''),
     bio: str(c.bio),
     avatar: youtubeImage(str(c.avatar)),
     website: httpLink(c.website),
     channels: (Array.isArray(c.channels) ? (c.channels as Doc[]) : []).map((ch) => ({ handle: String(ch.handle ?? ''), title: str(ch.title), channelId: str(ch.channelId) })),
+    comingSoon: c.comingSoon === true && !hasVideos,
   }
 }
 
@@ -90,7 +98,7 @@ function videoCard(o: ResolvedOptions, v: Doc): VideoCard {
     kind,
     kindLabel: kind ? (o.kinds.find((k) => k.value === kind)?.label ?? null) : null,
     embeddable: typeof v.embeddable === 'boolean' ? v.embeddable : null,
-    creator: c && c.name ? { id: String(c.id), name: String(c.name), slug: String(c.slug ?? '') } : null,
+    creator: c && c.name ? { id: String(c.id), name: String(c.name), shortName: shortNameOf(c.shortName), slug: String(c.slug ?? '') } : null,
   }
 }
 
@@ -107,7 +115,7 @@ async function orNothing<T extends { docs: unknown[] }>(read: Promise<T>): Promi
   }
 }
 
-const CREATOR_SELECT = { name: true, slug: true, bio: true, avatar: true, website: true, channels: true }
+const CREATOR_SELECT = { name: true, shortName: true, slug: true, bio: true, avatar: true, website: true, channels: true, comingSoon: true }
 const videoSelect = (o: ResolvedOptions, full = false) => ({
   title: true,
   youtubeId: true,
@@ -132,17 +140,37 @@ async function videosWhere(o: ResolvedOptions, visitor: PayloadRequest, where: W
     overrideAccess: false,
     req: visitor,
     select: videoSelect(o) as never,
-    populate: { [o.collections.creators]: { name: true, slug: true } } as never,
+    populate: { [o.collections.creators]: { name: true, shortName: true, slug: true } } as never,
   }))
   return { videos: (r.docs as unknown as Doc[]).map((v) => videoCard(o, v)), page: r.page ?? page, pages: r.totalPages, total: r.totalDocs }
 }
 
-/** The site's listed creators, in the curators' order. */
+/**
+ * The creators with at least one video a visitor can see. Read as the visitor, through the videos' own read access,
+ * so a hidden video, one waiting for a curator's yes and another site's video never count.
+ */
+async function creatorsWithVideos(o: ResolvedOptions, visitor: PayloadRequest): Promise<Set<string>> {
+  try {
+    const r = await visitor.payload.findDistinct({ collection: o.collections.videos as never, field: 'creator' as never, limit: 0, depth: 0, overrideAccess: false, req: visitor })
+    return new Set((r.values as unknown as Doc[]).map((v) => idOf(v.creator)).filter((id): id is string => id !== null))
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 403) return new Set()
+    throw error
+  }
+}
+
+/**
+ * The site's listed creators, in the curators' order. A creator with no video showing is left out unless marked
+ * Coming soon (`listing.hideEmpty: false` lists them all).
+ */
 export function listCreators(req: PayloadRequest): Promise<Result<CreatorListData>> {
   return serve(req, async (o) => {
     const visitor = visitorOf(req)
     const { docs } = await orNothing(visitor.payload.find({ collection: o.collections.creators, sort: '_order', pagination: false, depth: 0, overrideAccess: false, req: visitor, select: CREATOR_SELECT as never }))
-    return { creators: (docs as unknown as Doc[]).map(creatorCard) }
+    if (!docs.length) return { creators: [] }
+    const withVideos = await creatorsWithVideos(o, visitor)
+    const cards = (docs as unknown as Doc[]).map((c) => ({ card: creatorCard(c, withVideos.has(String(c.id))), has: withVideos.has(String(c.id)) }))
+    return { creators: cards.filter((c) => !o.hideEmpty || c.has || c.card.comingSoon).map((c) => c.card) }
   })
 }
 
@@ -166,7 +194,7 @@ export function listVideos(req: PayloadRequest, input: { page?: unknown; perPage
   })
 }
 
-/** One creator, by slug, with their videos. An unlisted creator and one that doesn't exist get the same answer. */
+/** One creator, by slug, with their videos. A listed creator with no video showing still has a page. An unlisted creator and one that doesn't exist get the same answer. */
 export function getCreator(req: PayloadRequest, input: { slug?: unknown; page?: unknown; perPage?: unknown }): Promise<Result<CreatorPageData>> {
   return serve(req, async (o) => {
     if (typeof input?.slug !== 'string' || !input.slug || input.slug.length > 120) throw new PageError('notFound')
@@ -175,7 +203,7 @@ export function getCreator(req: PayloadRequest, input: { slug?: unknown; page?: 
     const creator = docs[0] as unknown as Doc | undefined
     if (!creator) throw new PageError('notFound')
     const list = await videosWhere(o, visitor, [{ creator: { equals: idOf(creator.id) } }], input)
-    return { ...list, creator: creatorCard(creator) }
+    return { ...list, creator: creatorCard(creator, list.total > 0) }
   })
 }
 
@@ -193,7 +221,7 @@ export function getVideo(req: PayloadRequest, input: { youtubeId?: unknown }): P
       overrideAccess: false,
       req: visitor,
       select: videoSelect(o, true) as never,
-      populate: { [o.collections.creators]: { name: true, slug: true }, ...(o.topics ? { [o.topics.relationTo]: {} } : {}) } as never,
+      populate: { [o.collections.creators]: { name: true, shortName: true, slug: true }, ...(o.topics ? { [o.topics.relationTo]: {} } : {}) } as never,
     }))
     const v = docs[0] as unknown as Doc | undefined
     if (!v) throw new PageError('notFound')
