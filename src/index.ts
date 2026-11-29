@@ -10,4 +10,5 @@ export { dataApi, YouTubeError, seconds, type YtVideo, type YtChannel } from './
 export { dayOf } from './ledger.js'
 export { isDue, lastSlot, recheckDue, fullDue, DAYS } from './schedule.js'
 export { CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS, SYNC_CONTEXT, creatorMode } from './collections.js'
+export { creatorDisplayName, creatorFullName, SHORT_NAME_MAX, type NamedCreator } from './names.js'
 export type * from './types.js'

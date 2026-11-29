@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
-import { generateKeyBetween } from 'payload/shared'
+import { generateKeyBetween, text as validateText } from 'payload/shared'
 
 import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite } from './errors.js'
@@ -9,6 +9,7 @@ import { noCopy } from './noCopy.js'
 import { reviewEndpoint, syncNowEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
+import { SHORT_NAME_MAX } from './names.js'
 import { channelIdOf, computeShown, isVideoId, youtubeImage } from './rules.js'
 import type { ResolvedOptions } from './types.js'
 
@@ -84,6 +85,9 @@ export const topicNames = (o: ResolvedOptions) => ({
   titles: o.topics?.titlesField ?? 'speciesTitles',
   rule: o.topics?.playlistRule ?? 'topic',
 })
+
+/** Spaces at either end are dropped before the length is checked; a blank value is stored as none. */
+const trimmed: FieldHook = ({ value }) => (typeof value === 'string' ? value.trim() || null : value)
 
 const imageOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : youtubeImage(String(value)))
 
@@ -378,13 +382,23 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
-    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'] },
+    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
     // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
     access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
     orderable: true,
     defaultSort: '_order',
     fields: [
       { name: 'name', type: 'text', required: true },
+      {
+        name: 'shortName',
+        label: 'Short name',
+        type: 'text',
+        maxLength: SHORT_NAME_MAX,
+        hooks: { beforeValidate: [trimmed] },
+        // Text only: anything else is refused here, before it can reach the database.
+        validate: ((value: unknown, args: never) => (value === null || value === undefined || typeof value === 'string' ? validateText(value as string, args) : 'A short name is text.')) as never,
+        admin: { description: 'Optional. Cards and bylines show it in place of the full name. The full name stays as hover text and for screen readers.' },
+      },
       slugField({ useAsSlug: 'name' }),
       {
         type: 'row',
