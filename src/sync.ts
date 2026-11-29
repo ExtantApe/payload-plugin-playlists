@@ -7,6 +7,7 @@ import { FeedError, readFeed, type FeedEntry } from './rss.js'
 import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, youtubeImage, type ChannelRules } from './rules.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
 import { patternProblem, ruleForTitle, type TitleRule } from './titlePattern.js'
+import { logRuleUse } from './ruleLog.js'
 import type { Classified, ResolvedOptions, SiteId, PlaylistsNotice } from './types.js'
 import { COST, dataApi, scrub, YouTubeError, type DataApi, type YtVideo } from './youtube.js'
 
@@ -161,15 +162,16 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     }
   }
 
-  const write = async (existing: Stored | undefined, data: Record<string, unknown>) => {
+  const write = async (existing: Stored | undefined, data: Record<string, unknown>): Promise<string> => {
     const scoped = o.scope.field ? { ...data, [o.scope.field]: creator[o.scope.field] !== undefined ? idOf(creator[o.scope.field]) : undefined } : data
     if (existing) {
       await payload.update({ collection: o.collections.videos, id: existing.id, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(req) })
       report.updated++
-    } else {
-      await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(req) })
-      report.added++
+      return String(existing.id)
     }
+    const made = await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(req) })
+    report.added++
+    return String(made.id)
   }
 
   const storedOf = async () =>
@@ -357,7 +359,12 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           if (hit) report.ruleShown = (report.ruleShown ?? 0) + 1
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))
-        await write(existing, data)
+        const savedId = await write(existing, data)
+        if (data.ruleShown === true) {
+          const by = data.shownByRule as { pattern: string; rule: string | null }
+          // A log line that can't be written doesn't undo the show; the run's note says so.
+          await logRuleUse(payload, { video: savedId, creator: creatorId, pattern: by.pattern, rule: by.rule, by: 'sync', user: null, req }).catch(() => notes.push('A title rule showed a video, but its line in the rule log couldn’t be written.'))
+        }
         if (passedRules) report.passed++
         else if (!hidden) report.review++
       }
@@ -441,7 +448,7 @@ async function topicState(o: ResolvedOptions, req: PayloadRequest, ch: Channel, 
  * that came back are judged again at the next sync. YouTube's own title, description and thumbnail follow YouTube, for
  * locked videos too.
  */
-async function recheck(stored: Map<string, Stored>, videos: (ids: string[]) => Promise<YtVideo[]>, write: (e: Stored, d: Record<string, unknown>) => Promise<void>, report: SyncReport) {
+async function recheck(stored: Map<string, Stored>, videos: (ids: string[]) => Promise<YtVideo[]>, write: (e: Stored, d: Record<string, unknown>) => Promise<unknown>, report: SyncReport) {
   const all = [...stored.values()]
   for (let i = 0; i < all.length; i += 50) {
     const batch = all.slice(i, i + 50)

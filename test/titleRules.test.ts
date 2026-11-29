@@ -356,3 +356,72 @@ describe('options', () => {
     expect(() => checkOptions({ scope, enabled: () => true, titleRules: { enabled: false } } as never, { collections: [] } as never)).not.toThrow()
   })
 })
+
+describe('the rule log', () => {
+  const LOG = 'playlists-rule-log'
+  const linesOf = async (video: string) => (await payload.find({ collection: LOG as never, where: { video: { equals: video } }, overrideAccess: true, depth: 0 })).docs as unknown as Doc[]
+
+  it('gets one line for each video a person shows by pattern, and one for each the sync shows by rule', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A logged')
+    await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live', ids: [id] })
+    expect(await linesOf(id)).toEqual([expect.objectContaining({ creator: c, pattern: 'live', by: 'curator', user: curator.id })])
+    const CH = channelId('logged')
+    yt.addChannel(CH, '@logged')
+    const ruled = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up logged creator', videosDefault: 'picked', channels: [{ handle: '@logged', channelId: CH }], titleRules: [{ pattern: 'Logged by rule' }] } as never })).id)
+    yt.upload(CH, { id: videoId('logrule'), title: 'Logged by rule, one', seconds: 900 })
+    await syncCreator(payload, ruled, {})
+    const v = (await payload.find({ collection: 'videos', where: { youtubeId: { equals: videoId('logrule') } }, overrideAccess: true, depth: 0 })).docs[0] as unknown as Doc
+    const rule = (await getCreator(ruled)).titleRules[0].id
+    expect(await linesOf(String(v.id))).toEqual([expect.objectContaining({ creator: ruled, pattern: 'Logged by rule', rule, by: 'sync' })])
+    expect((await linesOf(String(v.id)))[0]?.user ?? null).toBeNull()
+  })
+
+  it('is read only by the logged creator’s site’s curators and editors, and admins; by and user never reach anyone else', async () => {
+    const a = await creator()
+    const b = await creator({ tenant: 'B' })
+    const va = await video(a, 'Live Q&A on A')
+    const vb = String((await payload.create({ collection: 'videos', data: { tenant: 'B', creator: b, youtubeId: videoId(`b${++n}`), title: 'Live Q&A on B', passedRules: true, source: 'api', kind: 'care' } as never })).id)
+    await showMatches(payload, { req: reqOf(curator), creator: a, pattern: 'live', ids: [va] })
+    await showMatches(payload, { req: reqOf(curatorB), creator: b, pattern: 'live', ids: [vb] })
+    const restLines = async (p: Person | null, query = '') => {
+      const r = await h.rest(`/${LOG}?limit=500&depth=0${query}`, { token: p ? tokens[p.id] : undefined })
+      return r.status === 200 ? (r.body.docs as Doc[]) : r.status
+    }
+    const mine = (await restLines(curator)) as Doc[]
+    expect(mine.some((l) => l.video === va && l.by === 'curator' && l.user === curator.id)).toBe(true)
+    expect(mine.some((l) => l.video === vb)).toBe(false)
+    expect(((await restLines(staff)) as Doc[]).some((l) => l.video === va)).toBe(true)
+    const theirs = (await restLines(curatorB)) as Doc[]
+    expect(theirs.some((l) => l.video === vb && l.user === curatorB.id)).toBe(true)
+    expect(theirs.some((l) => l.video === va)).toBe(false)
+    expect(((await restLines(admin)) as Doc[]).filter((l) => l.video === va || l.video === vb)).toHaveLength(2)
+    expect(await restLines(null)).toBe(403)
+    expect(await restLines(member)).toBe(403)
+    expect(await restLines(null, '&where[by][equals]=curator')).toBe(403)
+    expect(await restLines(member, `&where[user][equals]=${curator.id}`)).toBe(403)
+    const local = await payload.find({ collection: LOG as never, ...as(null, 'A'), depth: 0 }).catch((e: { status?: number }) => e.status)
+    expect(local).toBe(403)
+    expect((await payload.findByID({ collection: LOG as never, id: String(mine[0]!.id), ...as(curatorB, 'B'), disableErrors: true, depth: 0 })) ?? null).toBeNull()
+  })
+
+  it('nobody writes it through the API, an admin included', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A unwritable')
+    await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live', ids: [id] })
+    const line = (await linesOf(id))[0]!
+    for (const p of [curator, staff, admin]) {
+      expect((await h.rest(`/${LOG}`, { method: 'POST', token: tokens[p.id], body: { video: id, creator: c, pattern: 'forged', by: 'sync' } })).status).toBe(403)
+      expect((await h.rest(`/${LOG}/${line.id}`, { method: 'PATCH', token: tokens[p.id], body: { pattern: 'forged' } })).status).toBe(403)
+      expect((await h.rest(`/${LOG}/${line.id}`, { method: 'DELETE', token: tokens[p.id] })).status).toBe(403)
+    }
+    expect(await linesOf(id)).toEqual([expect.objectContaining({ pattern: 'live' })])
+  })
+
+  it('has a neutral default slug that a site replaces through collections', () => {
+    const base = { scope, enabled: () => true } as never
+    expect(checkOptions(base, { collections: [] } as never).collections.ruleLog).toBe('playlists-rule-log')
+    expect(checkOptions({ ...(base as object), collections: { ruleLog: 'site-rule-log' } } as never, { collections: [] } as never).collections.ruleLog).toBe('site-rule-log')
+    expect(() => checkOptions(base, { collections: [{ slug: 'playlists-rule-log', fields: [] }] } as never)).toThrow(/playlists-rule-log/)
+  })
+})

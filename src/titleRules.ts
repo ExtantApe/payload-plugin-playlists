@@ -3,6 +3,7 @@ import { APIError, Forbidden, NotFound, type Payload, type PayloadRequest } from
 import { curateSites, holds, idOf, isAdmin } from './access.js'
 import { liftProblem, MAX_TITLE_RULES, ownContext, TITLE_MATCH, type TitleMatchContext } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
+import { logRuleUse } from './ruleLog.js'
 import { optionsOf } from './sync.js'
 import { cleanPattern, patternKey, patternProblem, titleMatcher } from './titlePattern.js'
 import type { ResolvedOptions } from './types.js'
@@ -122,6 +123,7 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
     try {
       await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: ownContext(req), context: { [TITLE_MATCH]: context }, depth: 0 })
       result.shown++
+      await logRuleUse(payload, { video: id, creator: String(creator.id), pattern: clean, rule, by: 'curator', user: idOf(req.user), req })
     } catch (error) {
       if (error instanceof NotLiftable) result.refused.push({ id, reason: error.message })
       else if (error instanceof AlreadyDecided) result.refused.push({ id, reason: 'Another curator holds it.' })

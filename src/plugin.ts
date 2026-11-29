@@ -1,6 +1,6 @@
 import type { Config, Plugin } from 'payload'
 
-import { creatorsCollection, PACKAGE, usageCollection, videosCollection } from './collections.js'
+import { creatorsCollection, PACKAGE, ruleLogCollection, usageCollection, videosCollection } from './collections.js'
 import { keepNoCopy, keepShape } from './noCopy.js'
 import { functionsOf, protect } from './protect.js'
 import type { Option, ResolvedOptions, PlaylistsOptions } from './types.js'
@@ -80,13 +80,13 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   if (yt.fetch !== undefined && !isFn(yt.fetch)) fail('`youtube.fetch` must be a function, or left out.')
   if (options.overrides !== undefined) {
     for (const [k, fn] of Object.entries(options.overrides)) {
-      if (!['creators', 'videos', 'usage'].includes(k)) fail(`\`overrides\` names "${k}"; it takes creators, videos and usage.`)
+      if (!['creators', 'videos', 'usage', 'ruleLog'].includes(k)) fail(`\`overrides\` names "${k}"; it takes creators, videos, usage and ruleLog.`)
       if (!isFn(fn)) fail(`\`overrides.${k}\` must be a function (collection) => collection.`)
     }
   }
   const tr = options.titleRules
   if (tr !== undefined && (!tr || typeof tr !== 'object' || Array.isArray(tr) || (tr.enabled !== undefined && typeof tr.enabled !== 'boolean'))) fail('`titleRules` must be `{ enabled?: boolean }`, or left out.')
-  const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ...(options.collections ?? {}) }
+  const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ruleLog: 'playlists-rule-log', ...(options.collections ?? {}) }
   const existing = new Set((config.collections ?? []).map((c) => c.slug))
   for (const slug of Object.values(collections)) if (existing.has(slug)) fail(`the config already has a "${slug}" collection. Remove it: the plugin adds it.`)
   if (options.topics && !existing.has(options.topics.relationTo)) fail(`\`topics.relationTo\` names "${options.topics.relationTo}", which isn’t a collection here.`)
@@ -115,14 +115,14 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
 }
 
 /**
- * Playlists for Payload. Adds `creators`, `videos` and `playlists-usage`, with the site's own fields and changes
+ * Playlists for Payload. Adds `creators`, `videos`, `playlists-usage` and `playlists-rule-log`, with the site's own fields and changes
  * brought in through `overrides`, and keeps the options at `config.custom.playlists` for the sync.
  */
 export const playlists =
   (options: PlaylistsOptions): Plugin =>
   (config: Config): Config => {
     const o = checkOptions(options, config)
-    const builders = { creators: creatorsCollection, videos: videosCollection, usage: usageCollection } as const
+    const builders = { creators: creatorsCollection, videos: videosCollection, usage: usageCollection, ruleLog: ruleLogCollection } as const
     const collections = (Object.keys(builders) as (keyof typeof builders)[]).map((key) => {
       const base = builders[key](o)
       const override = o.overrides?.[key]

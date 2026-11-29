@@ -5,9 +5,10 @@ Newest first.
 ## 2026-11-29: title patterns and title rules
 
 - **Promises:** pattern limits and normalization; plain string search that stays fast; the preview's list and counts; a pattern never lifts a channel rule, a person's choice, a person's edit, a gone or a feed-only video; every chosen ID belongs to the creator; the check runs again at write time; another curator's claim holds; the stamp can't be forged; one rule per pattern, at most 50; `titleRules` read by the site's staff only and not filterable by the public; a person can't write `ruleShown` or `shownByRule`; the sync's step and what it never does; every route's refusals; the option off; a bad option refuses startup.
-- **Added** (`test/titleRules.test.ts`, 21 tests), and the route list in `test/units.test.ts`.
+- **Added** (`test/titleRules.test.ts`, 21 tests, then 4 for the rule log: a line for each show by a person and by the sync; reads limited to the logged creator's site, with `by` and `user` refused to a visitor's filter; no API writes, an admin's included; the default and a site's own slug), the route list in `test/units.test.ts`, and the rule log in `test/duplicate.test.ts`.
 - **Seen to fail:** skipping the write-time check, keeping a sent stamp on a stored row, and leaving `ruleShown` and `shownByRule` writable by a person each failed one test, and were put back.
-- **Skipped:** the category filter (section 6 isn't built); the rule log (its own change).
+- **Seen to fail (rule log):** reads open to any reader, and no line for a person's show, each failed a test and were put back.
+- **Skipped:** the category filter (section 6 isn't built).
 - **Not tested:** a real admin, a real curator, the SQL adapters.
 
 ## 2026-11-28: a test database that fails to start

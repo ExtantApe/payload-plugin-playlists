@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
+import { Forbidden, isolateObjectProperty, slugField, type Access, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween } from 'payload/shared'
 
-import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
+import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, pathsOf, queryGuard, readCreators, readVideos, sitesFor, staffField, touchesInternal, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, NotLiftable } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
@@ -783,6 +783,41 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
   }
 }
 
+/** Who may read the rule log: an admin, or a curator or editor of the logged creator's site. */
+function readRuleLog(o: ResolvedOptions): Access {
+  return async ({ req }) => {
+    if (await isAdmin(o, req)) return true
+    const sites = await curateSites(o, req)
+    if (!sites.length) return false
+    return o.scope.field ? { [`creator.${o.scope.field}`]: { in: sites } } : true
+  }
+}
+
+/** The fields of the rule log nobody but its readers may read, filter or sort on. */
+export const INTERNAL_RULE_LOG_FIELDS = ['by', 'user']
+
+/**
+ * One line for each video a title pattern or a title rule showed: which video, which pattern or saved rule, and who
+ * (the sync, or a person). Written by the server only; read by the logged creator's site's curators and editors.
+ */
+function ruleLogBase(o: ResolvedOptions): CollectionConfig {
+  return {
+    slug: o.collections.ruleLog,
+    labels: { singular: 'Title rule use', plural: 'Title rule log' },
+    admin: { group: o.labels?.group ?? 'Playlists', useAsTitle: 'pattern', defaultColumns: ['pattern', 'video', 'creator', 'by', 'createdAt'] },
+    access: { read: readRuleLog(o), create: nobody, update: nobody, delete: nobody },
+    fields: [
+      { name: 'video', type: 'relationship', relationTo: o.collections.videos, required: true, index: true },
+      { name: 'creator', type: 'relationship', relationTo: o.collections.creators, required: true, index: true },
+      { name: 'pattern', type: 'text', required: true },
+      { name: 'rule', type: 'text', admin: { description: 'The saved rule’s row ID, when a saved rule was used.' } },
+      { name: 'by', type: 'select', required: true, options: [{ label: 'The sync', value: 'sync' }, { label: 'A person', value: 'curator' }] },
+      { name: 'user', type: 'text', admin: { description: 'The ID of the person, when a person showed it.' } },
+    ],
+    timestamps: true,
+  }
+}
+
 function usageBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.usage,
@@ -827,6 +862,22 @@ export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
 export function videosCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
   return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos))
+}
+
+export function ruleLogCollection(o: ResolvedOptions): CollectionConfig {
+  // The collection's read rule already keeps each reader to their own sites' lines, so these two fields are for any
+  // curator, editor or admin who can read a line at all, and never for anyone else, even with a site's override.
+  const staffOnly = async ({ req }: { req: PayloadRequest }) => (await isAdmin(o, req)) || (await curateSites(o, req)).length > 0
+  const guard: CollectionBeforeOperationHook = async ({ args, operation, req }) => {
+    if (!['read', 'count', 'readDistinct'].includes(operation)) return args
+    const a = args as { where?: Where; sort?: string | string[]; field?: string; overrideAccess?: boolean }
+    if (a.overrideAccess === true) return args
+    const sorts = (Array.isArray(a.sort) ? a.sort : typeof a.sort === 'string' ? a.sort.split(',') : []).map((x) => x.trim()).filter(Boolean)
+    const used = [...pathsOf(a.where), ...sorts, ...(typeof a.field === 'string' ? [a.field] : [])]
+    if (used.some((p) => touchesInternal(p, { own: INTERNAL_RULE_LOG_FIELDS })) && !(await staffOnly({ req }))) throw new Forbidden(req.t)
+    return args
+  }
+  return withGuards(ruleLogBase(o), staffOnly, INTERNAL_RULE_LOG_FIELDS, {}, guard)
 }
 
 export function usageCollection(o: ResolvedOptions): CollectionConfig {
