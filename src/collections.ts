@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
-import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
+import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
@@ -11,7 +11,8 @@ import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
 import { SHORT_NAME_MAX } from './names.js'
 import { channelIdOf, computeShown, isVideoId, playlistIdOf, showCover, youtubeImage } from './rules.js'
-import { validateFeed } from './shows.js'
+import { deleteUnusedCovers, dropCovers, ownedCovers } from './covers.js'
+import { displayOf, siteDisplayOf, validateFeed, type ShowRow } from './shows.js'
 import type { ResolvedOptions } from './types.js'
 
 /** Set on the plugin's own writes (the sync, the review claim), so hooks meant for people leave them alone. */
@@ -273,6 +274,31 @@ const showsState =
         if (!image || typeof type !== 'string' || !type.startsWith('image/') || (field && media.siteField && idOf(image[media.siteField]) !== idOf(site))) throw new OtherSiteImage()
       }
     }
+    return data
+  }
+
+/**
+ * On a change that isn't the sync's: when a show is hidden, or its creator unlisted or asked not to be featured, the
+ * cover the sync stored for it comes off, and covers no row uses any more are deleted. A logo or cover a person
+ * uploaded stays.
+ */
+const coversOfHidden =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  async ({ data, originalDoc, operation, req, context }) => {
+    if (!o.showsMedia || isSync(context) || operation !== 'update') return data
+    const base = (data.syncState && typeof data.syncState === 'object' ? data.syncState : originalDoc?.syncState && typeof originalDoc.syncState === 'object' ? originalDoc.syncState : {}) as Row
+    const owned = ownedCovers(base)
+    if (!owned.size) return data
+    const pick = (k: string) => (k in data ? data[k] : originalDoc?.[k])
+    const unlisted = pick('listed') === false || pick('doNotFeature') === true
+    const siteDisplay = await siteDisplayOf(o, req)
+    const given = Array.isArray(data.shows)
+    const rows = (given ? rowsOf(data.shows) : structuredClone(rowsOf(originalDoc?.shows))) as ShowRow[]
+    const creator = { showsDisplay: pick('showsDisplay') as string | null }
+    if (dropCovers(rows, owned, (row) => unlisted || displayOf(row, creator, siteDisplay) === 'hide') && !given) data.shows = rows
+    const before = owned.size
+    await deleteUnusedCovers({ payload: req.payload, o, req, creatorId: (originalDoc?.id as string | number | undefined) ?? null }, rows, owned)
+    if (owned.size !== before) data.syncState = { ...base, coverMedia: [...owned] }
     return data
   }
 
@@ -607,7 +633,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     endpoints: [syncNowEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, showsState(o), placeAlphabetically(o)],
+      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, showsState(o), coversOfHidden(o), placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -858,6 +884,31 @@ function usageBase(o: ResolvedOptions): CollectionConfig {
 
 // ---------------------------------------------------------------- the public edges
 
+/**
+ * A hidden podcast or show is left out of a creator read by anyone but an admin and the creator's own site's curators
+ * and editors, through REST, GraphQL and the Local API with access on. Reads with access off (server code, the sync)
+ * see every row.
+ */
+const hiddenShowsOff =
+  (o: ResolvedOptions): CollectionAfterReadHook =>
+  async ({ doc, req, overrideAccess }) => {
+    if (overrideAccess || !doc || !Array.isArray(doc.shows) || !doc.shows.length) return doc
+    if (await isAdmin(o, req)) return doc
+    if (req.user && holds(o, await curateSites(o, req), o.scope.field ? doc[o.scope.field] : null)) return doc
+    const rows = rowsOf(doc.shows)
+    let showsDisplay = doc.showsDisplay as string | null | undefined
+    let stored: Map<string, Row> | null = null
+    // A read that selected only part of a row, or left out the creator's setting, is judged on what's stored.
+    if (showsDisplay === undefined || rows.some((r) => !('display' in r))) {
+      const full = (await req.payload.findByID({ collection: o.collections.creators, id: doc.id, depth: 0, overrideAccess: true, disableErrors: true, select: { shows: true, showsDisplay: true } as never, req })) as Row | null
+      showsDisplay = (full?.showsDisplay as string | null | undefined) ?? null
+      stored = new Map(rowsOf(full?.shows).map((r) => [String(r.id), r]))
+    }
+    const site = await siteDisplayOf(o, req)
+    const creator = { showsDisplay }
+    return { ...doc, shows: rows.filter((r) => displayOf((stored && r.id !== undefined ? stored.get(String(r.id)) : r) ?? { display: 'hide' }, creator, site) !== 'hide') }
+  }
+
 /** Editors see only their own sites' units; the day's total and the digests are for admins. */
 const ownSitesUsage =
   (o: ResolvedOptions): CollectionAfterReadHook =>
@@ -876,7 +927,8 @@ function withGuards(c: CollectionConfig, read: unknown, own: string[], nested: R
 
 export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
+  const c = withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
+  return { ...c, hooks: { ...c.hooks, afterRead: [...(c.hooks?.afterRead ?? []), hiddenShowsOff(o)] } }
 }
 
 export function videosCollection(o: ResolvedOptions): CollectionConfig {

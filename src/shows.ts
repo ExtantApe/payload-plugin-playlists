@@ -92,8 +92,12 @@ export function showsOf(creator: CreatorShows | null | undefined, site?: ShowsDi
     if (!playlist || out.some((s) => s.playlist === playlist)) return
     const name = (typeof entry.name === 'string' && entry.name.trim()) || playlist
     const display = fallback && !isShowsDisplay(entry.display) && !isShowsDisplay(creator.showsDisplay) ? fallback : displayOf(entry, creator, site)
+    // Two shows with the same name get their own slugs: the later one in the list gets -2, -3 and so on.
+    const base = showSlug(name) || playlist.toLowerCase()
+    let slug = base
+    for (let n = 2; out.some((s) => s.slug === slug); n++) slug = `${base}-${n}`
     out.push({
-      slug: showSlug(name) || playlist.toLowerCase(),
+      slug,
       name,
       playlist,
       kind: entry.kind === 'show' ? 'show' : 'podcast',

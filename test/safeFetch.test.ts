@@ -14,8 +14,27 @@ describe('which addresses are public', () => {
   it('loopback, private, link-local, shared, documentation, multicast and reserved ranges are not', () => {
     for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '192.0.2.1', '198.51.100.7', '203.0.113.9', '198.18.0.1', '224.0.0.1', '255.255.255.255']) expect(isPublicAddress(a), a).toBe(false)
     for (const a of ['::1', '::', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '2001:db8::1', '64:ff9b::a00:1', '::ffff:10.0.0.1', '::ffff:127.0.0.1', '::ffff:a00:1', '::ffff:c0a8:101']) expect(isPublicAddress(a), a).toBe(false)
-    for (const a of ['93.184.216.34', '8.8.8.8', '172.32.0.1', '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34']) expect(isPublicAddress(a), a).toBe(true)
+    for (const a of ['93.184.216.34', '8.8.8.8', '172.32.0.1', '2606:2800:220:1:248:1893:25c8:1946']) expect(isPublicAddress(a), a).toBe(true)
     for (const a of ['', 'example.test', '999.1.1.1', '10.0.0']) expect(isPublicAddress(a), a).toBe(false)
+  })
+
+  it('an IPv6 address that carries an IPv4 one is refused, whatever it carries', () => {
+    const forms: [string, string][] = [
+      ['compatible ::a.b.c.d', '::93.184.216.34'],
+      ['compatible, private', '::10.0.0.1'],
+      ['6to4 2002::/16', '2002:5db8:d822::1'],
+      ['6to4, private inside', '2002:a00:1::1'],
+      ['local translation 64:ff9b:1::/48', '64:ff9b:1::a00:1'],
+      ['mapped ::ffff:0:0/96', '::ffff:93.184.216.34'],
+      ['mapped, hex', '::ffff:5db8:d822'],
+      ['translated ::ffff:0:0:0/96', '::ffff:0:a00:1'],
+      ['site-local fec0::/10', 'fec0::1'],
+      ['site-local, top of range', 'feff::1'],
+      ['Teredo 2001::/32', '2001:0:4136:e378:8000:63bf:3fff:fdd2'],
+    ]
+    for (const [label, a] of forms) expect(isPublicAddress(a), label).toBe(false)
+    // Neighbors of those ranges that are public stay public.
+    for (const a of ['2001:4860:4860::8888', '2003::1', '64:ff9b:2::1']) expect(isPublicAddress(a), a).toBe(true)
   })
 
   it('a link is opened only when it is https, on the default port, with no credentials, and not a local name or address', () => {
@@ -177,6 +196,30 @@ describe('covers and feeds', () => {
     expect(artworkFromRss('<rss><channel><image><url><![CDATA[https://covers.example.test/b.png]]></url></image></channel></rss>')).toBe('https://covers.example.test/b.png')
     expect(artworkFromRss('<rss><channel><title>Made-up</title><item><itunes:image href="https://covers.example.test/episode.png"/></item></channel></rss>')).toBeNull()
     expect(artworkFromRss('')).toBeNull()
+    // Upper case, single quotes, spaces around the equals sign, and the first tag with an href.
+    expect(artworkFromRss("<RSS><CHANNEL><ITUNES:IMAGE/><itunes:image HREF = 'https://covers.example.test/c.png'/></CHANNEL></RSS>")).toBe('https://covers.example.test/c.png')
+    expect(artworkFromRss('<rss><channel><itunes:imagery href="https://covers.example.test/no.png"/><items/><image><title>x</title><url> https://covers.example.test/d.png </url></image><item></item></channel></rss>')).toBe('https://covers.example.test/d.png')
+    expect(artworkFromRss('<rss><channel><itunes:image xhref="https://covers.example.test/no.png"/><image><url>https://covers.example.test/e.png')).toBeNull()
+  })
+
+  it('a feed of the largest size, however it’s malformed, is read in well under a second', () => {
+    const fill = (piece: string) => piece.repeat(Math.ceil(FEED_BYTES / piece.length)).slice(0, FEED_BYTES)
+    const feeds = [
+      fill('<itunes:image '),
+      fill('<itunes:image href='),
+      fill('<itunes:image href="'),
+      `<itunes:image ${fill(' href=')}`,
+      fill('<image>'),
+      fill('<image><url>'),
+      `<image>${fill('<url>')}</image>`,
+      fill('<item'),
+      fill('<'),
+    ]
+    for (const feed of feeds) {
+      const started = performance.now()
+      expect(artworkFromRss(feed)).toBeNull()
+      expect(performance.now() - started, feed.slice(0, 20)).toBeLessThan(250)
+    }
   })
 
   it('a feed is read within its own cap, a directory page through the directory’s lookup, and a failure gives nothing', async () => {

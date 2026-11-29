@@ -2,14 +2,14 @@ import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue, idOf } from './access.js'
 import { ownContext, syncContext, topicNames } from './collections.js'
-import { storeShowCover } from './covers.js'
+import { deleteUnusedCovers, dropCovers, ownedCovers, storeShowCover } from './covers.js'
 import { ledger as makeLedger, type Ledger } from './ledger.js'
 import { FeedError, readFeed, type FeedEntry } from './rss.js'
 import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtubeImage, type ChannelRules } from './rules.js'
 import { robotsGate } from './robots.js'
 import { safeGet } from './safeFetch.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
-import { showsOf, type ShowRow } from './shows.js'
+import { displayOf, showsOf, siteDisplayOf, type ShowRow } from './shows.js'
 import type { Classified, ResolvedOptions, SiteId, PlaylistsNotice } from './types.js'
 import { COST, dataApi, scrub, YouTubeError, type DataApi, type YtVideo } from './youtube.js'
 
@@ -76,11 +76,17 @@ type SyncState = {
   coversAt?: string | null
   /** Playlists the sync found as podcasts and a person removed: never added again. */
   removedShows?: string[]
+  /** The media IDs this creator's stored covers live in, stored by the sync. Only these are ever deleted. */
+  coverMedia?: string[]
 }
 /** Podcasts are looked for, and covers looked at, once a day. */
 export const SHOWS_EVERY_MS = 24 * 3_600_000
 /** Pages of a channel's playlists one sync reads (1 unit each). */
 const CHANNEL_PLAYLIST_PAGES = 10
+/** Pages of one podcast's or show's playlist one sync reads (1 unit and 50 videos each). */
+export const SHOW_PAGES = 20
+/** Why a new video waits: a hidden podcast's or show's list wasn't read in full, so it might be one of its episodes. */
+export const HELD_FOR_SHOWS = 'Waiting for a full read of a hidden podcast’s or show’s playlist'
 type Creator = { id: string; name: string; bio?: string | null; avatar?: string | null; channels?: Channel[] | null; shows?: ShowRow[] | null; syncState?: SyncState | null; doNotFeature?: boolean | null; syncingSince?: string | null; [k: string]: unknown }
 type Stored = { id: string; youtubeId: string; locked?: boolean | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null }
 
@@ -158,8 +164,13 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
   /** Every podcast's and show's playlist, the old "own filter" rules included. */
   const showPlaylists = () => showsOf({ shows, channels }).map((s) => s.playlist)
-  /** Each show playlist's videos, once read this run. Null: it couldn't be read, so what's stored stays. */
-  const showLists = new Map<string, Set<string> | null>()
+  /**
+   * Each show playlist's videos, once read this run. `complete` is false when the read failed or stopped at the page
+   * limit: a video it didn't list may still be in it, so what's stored for that video stays.
+   */
+  const showLists = new Map<string, { ids: Set<string>; complete: boolean }>()
+  /** The playlists of shows that are hidden, or hidden if the site's setting is: a new video's place in them is checked before it can show. */
+  const mayHide = () => showsOf({ shows, channels, showsDisplay: creator.showsDisplay as string | null }, 'hide').filter((s) => s.display === 'hide').map((s) => s.playlist)
   const usage = await env.ledger.usage()
   const api: DataApi | null = env.key && !usage.quotaStopped ? dataApi(env.key, env.fetcher) : null
   if (env.key && usage.quotaStopped) {
@@ -218,16 +229,21 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       const ids = new Set<string>()
       try {
         let token: string | undefined
-        for (let page = 0; page < 20; page++) {
+        let complete = false
+        for (let page = 0; page < SHOW_PAGES; page++) {
           const r = await call(COST.playlistPage, () => api!.playlistPage(pid, token))
           for (const v of r.ids) ids.add(v)
-          if (!r.next) break
+          if (!r.next) {
+            complete = true
+            break
+          }
           token = r.next
         }
-        showLists.set(pid, ids)
+        showLists.set(pid, { ids, complete })
+        if (!complete) notes.push(`A podcast’s or show’s playlist has more than ${SHOW_PAGES * 50} videos; only the first ${SHOW_PAGES * 50} were read.`)
       } catch (error) {
         if (!(error instanceof YouTubeError)) throw error
-        showLists.set(pid, null)
+        showLists.set(pid, { ids, complete: false })
         notes.push('A podcast’s or show’s playlist couldn’t be read; its episodes stay as they were.')
       }
     }
@@ -236,8 +252,15 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const showPart = (id: string, existing?: Stored): string[] =>
     showPlaylists().filter((pid) => {
       const read = showLists.get(pid)
-      return read ? read.has(id) : Boolean(existing?.playlists?.includes(pid))
+      if (read?.ids.has(id)) return true
+      return read?.complete ? false : Boolean(existing?.playlists?.includes(pid))
     })
+  /**
+   * True for a video that is new (or held before) and might be in a hidden show whose list wasn't read in full this
+   * run. It's stored without showing until a run reads that list in full.
+   */
+  const heldBack = (id: string, existing?: Stored): boolean =>
+    (!existing || existing.hiddenReason === HELD_FOR_SHOWS) && mayHide().some((pid) => !showLists.get(pid)?.complete && !showLists.get(pid)?.ids.has(id))
 
   const write = async (existing: Stored | undefined, data: Record<string, unknown>) => {
     const scoped = o.scope.field ? { ...data, [o.scope.field]: creator[o.scope.field] !== undefined ? idOf(creator[o.scope.field]) : undefined } : data
@@ -302,7 +325,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       const known = await storedOf()
       const stale = [...known.values()].some((d) => !d.locked && !d.unavailable && d.ruleKey !== ruleKey)
       const feedNew = feed ? feed.filter((e) => !known.has(e.id)) : null
-      const extra = Boolean(opts.full || opts.recheck || stale || (api && !ch.backfillDone))
+      const held = [...known.values()].some((d) => d.hiddenReason === HELD_FOR_SHOWS)
+      const extra = Boolean(opts.full || opts.recheck || stale || held || (api && !ch.backfillDone))
       if (feed && !feedNew!.length && !extra) {
         ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
         continue // nothing new: no units spent
@@ -388,7 +412,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           ch.backfillToken = next
         }
       }
-      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.source === 'rss' || (!d.kind && !d.hiddenReason?.startsWith('Rule')))) wanted.push(id)
+      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.source === 'rss' || d.hiddenReason === HELD_FOR_SHOWS || (!d.kind && !d.hiddenReason?.startsWith('Rule')))) wanted.push(id)
       const ids = [...new Set(wanted)].slice(0, budget)
       budget -= ids.length
       // 5. Details, rules, classification.
@@ -419,7 +443,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         const c = classes.get(v.id)
         const valid = c && typeof c.kind === 'string' && o.kinds.some((k) => k.value === c.kind)
         const relevant = Boolean(valid) && c!.relevant !== false
-        const passedRules = !hidden && relevant && o.shownKinds.includes(c!.kind)
+        const held = !hidden && heldBack(v.id, existing)
+        const passedRules = !hidden && !held && relevant && o.shownKinds.includes(c!.kind)
         const data: Record<string, unknown> = {
           creator: creatorId,
           channelId: ch.channelId,
@@ -436,7 +461,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           madeForKids: v.madeForKids,
           source: 'api',
           passedRules,
-          hiddenReason: hidden ?? (valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
+          hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))
         await write(existing, data)
@@ -458,17 +483,29 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         await write(d, { playlists: want })
         report.updated--
       }
-      if (![...showLists.values()].includes(null)) state.showsRead = showsKey
+      if ([...showLists.values()].every((l) => l.complete)) state.showsRead = showsKey
     }
     if (!showsKey) state.showsRead = null
-    if (o.showsMedia && coversDue) {
-      // robots.txt is read once per host for this run, before any feed, lookup or cover read from that host.
-      const get = robotsGate(o.shows?.get ?? safeGet)
-      for (const row of shows) {
-        const result = await storeShowCover({ payload, o, req: ownContext(req), site, creator: { id: creatorId, name: creator.name }, get }, row).catch(() => 'failed' as const)
-        if (result === 'failed' || result === 'feed-failed') notes.push(`${row.name?.trim() || 'A show'}: ${result === 'failed' ? 'its cover couldn’t be read.' : 'its feed gave no cover, so the one before stays.'}`)
+    if (o.showsMedia) {
+      // Covers are stored only for shows the public can see, of a creator the public can see. Any other stored cover
+      // is taken off, and covers no row uses any more are deleted.
+      const owned = ownedCovers(state)
+      const siteDisplay = await siteDisplayOf(o, req)
+      const unlisted = creator.listed === false
+      const hidden = (row: ShowRow) => unlisted || displayOf(row, { showsDisplay: creator.showsDisplay as string | null }, siteDisplay) === 'hide'
+      dropCovers(shows, owned, hidden)
+      if (coversDue) {
+        // robots.txt is read once per host for this run, before any feed, lookup or cover read from that host.
+        const get = robotsGate(o.shows?.get ?? safeGet)
+        for (const row of shows) {
+          if (hidden(row)) continue
+          const result = await storeShowCover({ payload, o, req: ownContext(req), site, creator: { id: creatorId, name: creator.name }, get, owned }, row).catch(() => 'failed' as const)
+          if (result === 'failed' || result === 'feed-failed') notes.push(`${row.name?.trim() || 'A show'}: ${result === 'failed' ? 'its cover couldn’t be read.' : 'its feed gave no cover, so the one before stays.'}`)
+        }
+        state.coversAt = nowDate.toISOString()
       }
-      state.coversAt = nowDate.toISOString()
+      await deleteUnusedCovers({ payload, o, req: ownContext(req), creatorId }, shows, owned)
+      state.coverMedia = [...owned]
     }
     if (api && (opts.recheck || opts.full)) await recheck(await storedOf(), (b) => call(COST.videos, () => api.videos(b)), write, report)
   } catch (error) {

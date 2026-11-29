@@ -5,14 +5,16 @@ import { checkOptions, displayOf, makeSafeGet, showOfVideo, showsOf, syncCreator
 import { getCreator, getVideo, listCreators, listVideos, MESSAGES } from '../src/server/index.js'
 import { fakeHttps, PNG, type FakeHttps } from './fakeHttps.js'
 import { fakeYoutube, type FakeYoutube } from './fakeYoutube.js'
-import { as, channelId, person, startPayload, stopHarness, videoId, type Person } from './harness.js'
+import { as, channelId, person, startPayload, stopHarness, videoId, type Harness, type Person } from './harness.js'
 import { networkCalls } from './setup.js'
+import { HELD_FOR_SHOWS, SHOW_PAGES } from '../src/sync.js'
 
 // Podcasts and shows: how each is displayed, what the public lists hold, who may change a show, how the sync finds
 // podcasts, and how covers are stored. Made-up creators, playlists, feeds and images; the network is a fake.
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 let payload: Payload
+let rest: Harness['rest']
 let yt: FakeYoutube
 let net: FakeHttps
 const state: { enabled: unknown; display: unknown } = { enabled: true, display: undefined }
@@ -75,6 +77,7 @@ beforeAll(async () => {
     },
   )
   payload = h.payload
+  rest = h.rest
   curator = await person(payload, 'A', 'curator')
   staff = await person(payload, 'A', 'staff')
   curatorB = await person(payload, 'B', 'curator')
@@ -124,6 +127,9 @@ describe('which setting wins', () => {
     expect(showsOf({ ...old, showsDisplay: 'hide' })[0]!.display).toBe('hide')
     // A playlist listed twice counts once, the first time.
     expect(showsOf({ ...old, shows: [{ playlist: 'PLold', name: 'Made-up row', display: 'keep' }] }).map((s) => [s.name, s.display])).toEqual([['Made-up row', 'keep']])
+    // Shows with the same name each get their own slug.
+    const twins = { shows: [{ playlist: 'PLtwin1', name: 'Made-up twin' }, { playlist: 'PLtwin2', name: 'Made-up twin' }, { playlist: 'PLtwin3', name: 'Made-up twin' }, { playlist: 'PLtwin4', name: 'Made-up twin 2' }] }
+    expect(showsOf(twins).map((s) => s.slug)).toEqual(['made-up-twin', 'made-up-twin-2', 'made-up-twin-3', 'made-up-twin-2-2'])
   })
 
   it('the badge names the show a video is in, and a hidden show gives no badge', () => {
@@ -437,6 +443,172 @@ describe('the sync finds podcasts and stores covers', () => {
       expect(net.requests.filter((r) => r.url === robots), label).toHaveLength(1)
     }
     net.drop(robots)
+  })
+})
+
+describe('a hidden show’s row', () => {
+  const playlistsOf = (doc: unknown) => (((doc as Doc).shows ?? []) as Doc[]).map((r) => r.playlist).sort()
+  const everyRow = ['PLhide', 'PLinherit', 'PLkeep', 'PLown', 'PLsoon']
+
+  it('is left out for a visitor over the Local API and REST, even with a select, and kept for the site’s staff and server code', async () => {
+    const visible = ['PLinherit', 'PLkeep', 'PLown', 'PLsoon']
+    expect(playlistsOf(await payload.findByID({ collection: 'creators', id: ids.gamma!, depth: 0, ...as(null, 'A') }))).toEqual(visible)
+    expect(playlistsOf(await payload.findByID({ collection: 'creators', id: ids.gamma!, depth: 0, select: { shows: { playlist: true } } as never, ...as(null, 'A') }))).toEqual(visible)
+    const list = await payload.find({ collection: 'creators', where: { id: { equals: ids.gamma } }, depth: 0, ...as(null, 'A') })
+    expect(playlistsOf(list.docs[0])).toEqual(visible)
+    const one = await rest(`/creators/${ids.gamma}?depth=0`, { site: 'A' })
+    expect(one.status).toBe(200)
+    expect(playlistsOf(one.body)).toEqual(visible)
+    const many = await rest(`/creators?depth=0&where[id][equals]=${ids.gamma}`, { site: 'A' })
+    expect(playlistsOf(many.body.docs[0])).toEqual(visible)
+    for (const p of [curator, staff, admin]) expect(playlistsOf(await payload.findByID({ collection: 'creators', id: ids.gamma!, depth: 0, ...as(p, 'A') }))).toEqual(everyRow)
+    expect(playlistsOf(await creatorDoc(ids.gamma!))).toEqual(everyRow)
+  })
+
+  it('follows the site’s setting, and a curator of another site is a visitor here', async () => {
+    state.display = 'hide'
+    expect(playlistsOf(await payload.findByID({ collection: 'creators', id: ids.gamma!, depth: 0, ...as(null, 'A') }))).toEqual(['PLkeep', 'PLown', 'PLsoon'])
+    state.display = undefined
+    expect(playlistsOf(await payload.findByID({ collection: 'creators', id: ids.gamma!, depth: 0, ...as(curatorB, 'A') }))).not.toContain('PLhide')
+  })
+})
+
+describe('a hidden show’s list that wasn’t read in full', () => {
+  const CH2 = channelId('secretive')
+  const day = (d: number) => new Date(Date.UTC(2026, 11, 1 + d, 12))
+  const stored = async (yid: string) => (await payload.find({ collection: 'videos', where: { youtubeId: { equals: yid } }, overrideAccess: true, depth: 0 })).docs[0] as unknown as Doc
+  const seen = async () => titles(await listVideos(await visitor()))
+  let id: string
+
+  beforeAll(async () => {
+    yt.addChannel(CH2, '@secretive')
+    id = await creator('Made-up Secretive', { channels: [{ handle: '@secretive', channelId: CH2 }], shows: [{ playlist: 'PLsecret', name: 'Made-up secret show', display: 'hide' }, { playlist: 'PLopen', name: 'Made-up open show', display: 'keep' }] })
+    yt.playlist('PLopen', 'Made-up open show', [])
+    await syncCreator(payload, id, { now: day(0), full: true })
+  })
+
+  it('a read that fails holds a new video back until the list is read, then it shows or joins the hidden show', async () => {
+    yt.upload(CH2, { id: videoId('sec1'), title: 'Made-up secret episode' })
+    yt.upload(CH2, { id: videoId('pub1'), title: 'Made-up open video' })
+    yt.playlist('PLsecret', 'Made-up secret show', [videoId('sec1')])
+    yt.brokenPlaylists.add('PLsecret')
+    const r = await syncCreator(payload, id, { now: day(1) })
+    expect(r.note).toMatch(/couldn’t be read/)
+    for (const v of ['sec1', 'pub1']) expect(await stored(videoId(v)), v).toMatchObject({ passedRules: false, hiddenReason: HELD_FOR_SHOWS })
+    expect(await seen()).not.toContain('Made-up secret episode')
+    expect(await seen()).not.toContain('Made-up open video')
+
+    // Still unreadable: still held. Once it reads in full, each video takes its place.
+    await syncCreator(payload, id, { now: day(2) })
+    expect(await stored(videoId('sec1'))).toMatchObject({ hiddenReason: HELD_FOR_SHOWS })
+    yt.brokenPlaylists.delete('PLsecret')
+    await syncCreator(payload, id, { now: day(3) })
+    expect(await stored(videoId('sec1'))).toMatchObject({ passedRules: true, hiddenReason: null, playlists: ['PLsecret'] })
+    expect(await stored(videoId('pub1'))).toMatchObject({ passedRules: true, hiddenReason: null })
+    expect(await seen()).toContain('Made-up open video')
+    expect(await seen()).not.toContain('Made-up secret episode')
+  })
+
+  it('a list past the page limit holds back a new video it didn’t reach', async () => {
+    const many = Array.from({ length: SHOW_PAGES * 50 }, (_, i) => `made-up-${i}`)
+    yt.upload(CH2, { id: videoId('sec2'), title: 'Made-up late episode' })
+    yt.playlist('PLsecret', 'Made-up secret show', [videoId('sec1'), ...many, videoId('sec2')])
+    const r = await syncCreator(payload, id, { now: day(4) })
+    expect(r.note).toMatch(/more than 1000 videos/)
+    expect(await stored(videoId('sec2'))).toMatchObject({ passedRules: false, hiddenReason: HELD_FOR_SHOWS })
+    expect(await seen()).not.toContain('Made-up late episode')
+    // A video the partial read did reach keeps its show.
+    expect((await stored(videoId('sec1'))).playlists).toEqual(['PLsecret'])
+  })
+
+  it('a show that isn’t hidden holds nothing back when its list fails', async () => {
+    yt.upload(CH2, { id: videoId('pub2'), title: 'Made-up second open video' })
+    yt.playlist('PLsecret', 'Made-up secret show', [videoId('sec1')])
+    yt.brokenPlaylists.add('PLopen')
+    await syncCreator(payload, id, { now: day(5) })
+    yt.brokenPlaylists.delete('PLopen')
+    expect(await stored(videoId('pub2'))).toMatchObject({ passedRules: true, hiddenReason: null })
+    expect(await seen()).toContain('Made-up second open video')
+  })
+})
+
+describe('covers only for shows the public can see', () => {
+  const day = (d: number) => new Date(Date.UTC(2026, 11, 10 + d, 12))
+  const mediaOf = async (mid: unknown) => (mid ? await payload.findByID({ collection: 'media', id: String(mid), overrideAccess: true, disableErrors: true }) : null)
+  const altCount = async (alt: string) => (await payload.count({ collection: 'media', where: { alt: { equals: alt } }, overrideAccess: true })).totalDocs
+  let k = 0
+  /** A creator with one podcast YouTube marks, with a cover; synced once. */
+  const podcaster = async (data: Doc = {}) => {
+    const ch = channelId(`covers${++k}`)
+    const pid = `PLcov${k}`
+    const cover = `https://yt3.googleusercontent.com/made-up-cov-${k}`
+    yt.addChannel(ch, `@covers${k}`)
+    yt.playlist(pid, `Made-up covered ${k}`, [], { channel: ch, podcast: true, cover })
+    net.answer(cover, { type: 'image/png', body: PNG })
+    const id = await creator(`Made-up Covered ${k}`, { channels: [{ handle: `@covers${k}`, channelId: ch }], ...data })
+    await syncCreator(payload, id, { now: day(0), full: true })
+    const row = async () => ((await creatorDoc(id)).shows as Doc[]).find((r) => r.playlist === pid)!
+    return { id, pid, row, alt: `Made-up covered ${k} cover` }
+  }
+
+  it('a hidden show and an unlisted creator get no stored cover', async () => {
+    const a = await podcaster({ showsDisplay: 'hide' })
+    expect((await a.row()).coverUpload ?? null).toBeNull()
+    expect(await altCount(a.alt)).toBe(0)
+    const b = await podcaster({ listed: false })
+    expect((await b.row()).coverUpload ?? null).toBeNull()
+    expect(await altCount(b.alt)).toBe(0)
+    state.display = 'hide'
+    const c = await podcaster()
+    expect(await altCount(c.alt)).toBe(0)
+  })
+
+  it('hiding a show, unlisting its creator or asking not to be featured deletes the stored cover', async () => {
+    for (const change of ['display', 'listed', 'doNotFeature'] as const) {
+      const p = await podcaster()
+      const stored = (await p.row()).coverUpload
+      expect(await mediaOf(stored), change).toBeTruthy()
+      const data = change === 'display' ? { shows: ((await creatorDoc(p.id)).shows as Doc[]).map((r) => ({ ...r, display: 'hide' })) } : { [change]: change === 'listed' ? false : true }
+      await update(p.id, data, staff)
+      expect((await p.row()).coverUpload ?? null, change).toBeNull()
+      expect(await mediaOf(stored), change).toBeNull()
+      expect(await altCount(p.alt), change).toBe(0)
+    }
+  })
+
+  it('the sync deletes a stored cover once the site hides shows', async () => {
+    const p = await podcaster()
+    const stored = (await p.row()).coverUpload
+    expect(await mediaOf(stored)).toBeTruthy()
+    state.display = 'hide'
+    await syncCreator(payload, p.id, { now: day(1) })
+    expect((await p.row()).coverUpload ?? null).toBeNull()
+    expect(await mediaOf(stored)).toBeNull()
+  })
+
+  it('a replaced cover is deleted, a removed row’s cover too, and a cover a person uploaded stays', async () => {
+    const p = await podcaster()
+    const first = (await p.row()).coverUpload
+    const feed = `https://feeds.example.test/replaced-${k}.xml`
+    net.answer(feed, { type: 'application/rss+xml', body: `<rss><channel><itunes:image href="https://covers.example.test/replaced-${k}.png"/></channel></rss>` })
+    net.answer(`https://covers.example.test/replaced-${k}.png`, { type: 'image/png', body: PNG })
+    await update(p.id, { shows: ((await creatorDoc(p.id)).shows as Doc[]).map((r) => ({ ...r, feed })) }, staff)
+    await syncCreator(payload, p.id, { now: day(2), full: true })
+    const second = (await p.row()).coverUpload
+    expect(second).toBeTruthy()
+    expect(second).not.toEqual(first)
+    expect(await mediaOf(first)).toBeNull()
+    // A person's own cover on a hidden show is theirs: it stays.
+    const own = await media('A', `own-cover-${k}`)
+    await update(p.id, { shows: ((await creatorDoc(p.id)).shows as Doc[]).map((r) => ({ ...r, coverUpload: own, display: 'hide' })) }, staff)
+    expect(await mediaOf(second)).toBeNull()
+    expect(await mediaOf(own)).toBeTruthy()
+    expect((await p.row()).coverUpload).toEqual(own)
+    // Removing a row deletes the sync's cover with it.
+    const q = await podcaster()
+    const third = (await q.row()).coverUpload
+    await update(q.id, { shows: [] }, staff)
+    expect(await mediaOf(third)).toBeNull()
   })
 })
 

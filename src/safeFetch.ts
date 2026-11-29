@@ -32,7 +32,9 @@ export type SafeGet = (url: string, options: SafeGetOptions) => Promise<SafeResp
 
 export const SAFE_TIMEOUT_MS = 5000
 
+/** Kept apart: a list with IPv6 rules for mapped addresses would also match plain IPv4 ones. */
 const blocked = new BlockList()
+const blocked6 = new BlockList()
 for (const [net, bits] of [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
@@ -52,31 +54,32 @@ for (const [net, bits] of [
 ] as const)
   blocked.addSubnet(net, bits, 'ipv4')
 for (const [net, bits] of [
-  ['::', 128],
-  ['::1', 128],
+  // IPv4 inside IPv6: compatible (::a.b.c.d), mapped (::ffff:a.b.c.d) and translated (::ffff:0:a.b.c.d). These also hold :: and ::1.
+  ['::', 96],
+  ['::ffff:0:0', 96],
+  ['::ffff:0:0:0', 96],
   ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
+  ['2001::', 32],
+  ['2002::', 16],
   ['100::', 64],
   ['2001:db8::', 32],
   ['fc00::', 7],
   ['fe80::', 10],
+  ['fec0::', 10],
   ['ff00::', 8],
 ] as const)
-  blocked.addSubnet(net, bits, 'ipv6')
+  blocked6.addSubnet(net, bits, 'ipv6')
 
-/** True for an address anyone on the internet could reach: not loopback, private, link-local, shared or reserved. */
+/**
+ * True for an address anyone on the internet could reach: not loopback, private, link-local, shared or reserved. An IPv6
+ * address that carries an IPv4 one (mapped, compatible, translated, 6to4 or Teredo) is refused whatever it carries.
+ */
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address)
   if (family === 4) return !blocked.check(address, 'ipv4')
   if (family === 6) {
-    // An IPv4 address written as IPv6 (::ffff:10.0.0.1) is judged as the IPv4 address.
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
-    if (mapped) return isPublicAddress(mapped[1]!)
-    const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address)
-    if (hex) {
-      const [a, b] = [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16)]
-      return isPublicAddress(`${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`)
-    }
-    return !blocked.check(address, 'ipv6')
+    return !blocked6.check(address, 'ipv6')
   }
   return false
 }

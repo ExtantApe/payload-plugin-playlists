@@ -25,6 +25,8 @@ export function fakeYoutube() {
   /** Errors to answer the next API calls with, in order. */
   const failNext: { status: number; reason: string }[] = []
   const keysSeen: string[] = []
+  /** Playlists whose reads answer 403. */
+  const brokenPlaylists = new Set<string>()
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   const iso = (s: number) => `PT${Math.floor(s / 60)}M${s % 60}S`
@@ -63,6 +65,7 @@ export function fakeYoutube() {
     }
     if (kind === 'playlistItems') {
       const pid = url.searchParams.get('playlistId')!
+      if (brokenPlaylists.has(pid)) return json(403, { error: { message: 'Made-up refusal', errors: [{ reason: 'playlistItemsNotAccessible' }] } })
       const up = [...channels.values()].find((c) => c.uploads === pid)
       const ids = up ? up.videos.filter((v) => !videos.get(v)?.gone) : (playlists.get(pid)?.ids ?? [])
       const start = Number(url.searchParams.get('pageToken') ?? 0)
@@ -100,6 +103,7 @@ export function fakeYoutube() {
     keysSeen,
     feedState,
     failNext,
+    brokenPlaylists,
     api: () => calls.filter((c) => c.kind !== 'feed'),
     feeds: () => calls.filter((c) => c.kind === 'feed'),
     reset: () => (calls.length = 0),
