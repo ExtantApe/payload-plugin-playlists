@@ -137,6 +137,26 @@ describe('who sets it', () => {
     expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null })
   })
 
+  it('a curator can’t change a list’s row under the id it keeps', async () => {
+    const id = await mkCreator('rows', { shows: [{ playlist: 'PLrows', name: 'Made-up show' }] })
+    const before = await stored(id)
+    const [channel, show] = [String(before.channels[0].id), String(before.shows[0].id)]
+    const changes: Doc[] = [
+      { channels: [{ id: channel, handle: '@other' }] },
+      { channels: [{ id: channel, handle: '@rows', excludeKeywords: 'made-up' }] },
+      { shows: [{ id: show, playlist: 'PLrows', name: 'Made-up renamed' }] },
+      { shows: [{ id: show, playlist: 'PLelsewhere', name: 'Made-up show' }] },
+    ]
+    for (const change of changes) {
+      expect((await patch(id, curator, { shortName: 'ROW', ...change })).status, JSON.stringify(change)).toBe(403)
+      await expect(payload.update({ collection: 'creators', id, data: change as never, ...as(curator) })).rejects.toMatchObject({ status: 403 })
+    }
+    const after = await stored(id)
+    expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null })
+    // An editor still changes them.
+    expect((await patch(id, staff, { shows: [{ id: show, playlist: 'PLrows', name: 'Made-up renamed' }] })).status).toBe(200)
+  })
+
   it('a curator still can’t add or delete a creator', async () => {
     expect((await h.rest('/creators', { method: 'POST', token: tokens[curator.id], body: { tenant: 'A', name: 'Made-up by a curator', shortName: 'CUR', channels: [{ handle: '@bycurator' }] } })).status).toBe(403)
     expect((await h.rest(`/creators/${ids.plain}`, { method: 'DELETE', token: tokens[curator.id] })).status).toBe(403)

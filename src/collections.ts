@@ -99,6 +99,19 @@ const norm = (v: unknown): unknown => {
   return v
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(norm(a)) === JSON.stringify(norm(b))
+/**
+ * The same value, field by field, all the way down. A list's rows are compared whole, so a row can't be changed under
+ * an id it keeps. Nothing, an empty text and an empty list count as the same, and a related record matches its id.
+ */
+function sameDeep(a: unknown, b: unknown): boolean {
+  const flat = (v: unknown): unknown => (v instanceof Date ? v.toISOString() : v === undefined || v === '' || (Array.isArray(v) && !v.length) ? null : v)
+  const [x, y] = [flat(a), flat(b)]
+  if (Array.isArray(x) || Array.isArray(y)) return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => sameDeep(v, y[i]))
+  const [p, q] = [x, y].map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null))
+  if (p && q) return [...new Set([...Object.keys(p), ...Object.keys(q)])].every((k) => (k === 'id' ? String(p[k] ?? '') === String(q[k] ?? '') : sameDeep(p[k], q[k])))
+  if (p || q) return idOf(x) === idOf(y)
+  return x === y
+}
 const SYSTEM_KEYS = new Set(['id', '_id', 'createdAt', 'updatedAt', '_order'])
 
 /**
@@ -121,7 +134,7 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
     if (!holds(o, editSites, field ? originalDoc?.[field] : null)) {
       // A curator, not an editor of this site: only the curators' own fields may change.
       const allowed = new Set(curatorMay(o))
-      for (const [k, v] of Object.entries(data)) if (!allowed.has(k) && !SYSTEM_KEYS.has(k) && k !== field && !same(v, originalDoc?.[k])) throw new Forbidden(req.t)
+      for (const [k, v] of Object.entries(data)) if (!allowed.has(k) && !SYSTEM_KEYS.has(k) && k !== field && !sameDeep(v, originalDoc?.[k])) throw new Forbidden(req.t)
     }
     return data
   }
