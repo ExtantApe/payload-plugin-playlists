@@ -76,7 +76,7 @@ describe('the public server functions', () => {
     const r = (await listCreators(await visitor('A'))) as Doc
     expect(r.creators.map((c: Doc) => c.name).sort()).toEqual(['Made-up Alpha', 'Made-up Picked'])
     const alpha = r.creators.find((c: Doc) => c.name === 'Made-up Alpha')
-    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'id', 'name', 'slug', 'website'])
+    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'comingSoon', 'id', 'name', 'shortName', 'slug', 'website'])
     expect(alpha).toMatchObject({ slug: 'made-up-alpha', bio: 'Made-up bio', website: 'https://example.test/alpha', avatar: 'https://yt3.ggpht.com/made-up', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: channelId('alpha') }] })
     expect(Object.keys(alpha.channels[0]).sort()).toEqual(['channelId', 'handle', 'title'])
     for (const s of SECRETS) expect(JSON.stringify(r)).not.toContain(s)
