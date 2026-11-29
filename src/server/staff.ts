@@ -1,9 +1,11 @@
 import type { PayloadRequest, Where } from 'payload'
 
-import { idOf } from '../access.js'
+import { idOf, publicVideoOnSite, siteOf } from '../access.js'
 import { topicNames } from '../collections.js'
-import { queueSitesOf, waitingWhere } from '../curation.js'
+import { queueSitesOf, sitesWithCreators, waitingWhere } from '../curation.js'
 import { youtubeImage } from '../ids.js'
+import { hostReq } from '../mark.js'
+import { hiddenPlaylists } from '../shows.js'
 import { PageError, serve, whole, type Result } from './result.js'
 import type { ResolvedOptions, SiteId } from '../types.js'
 
@@ -26,7 +28,7 @@ export type QueueRow = {
   /** With topics: the video's topic state. */
   topicState: string | null
 }
-/** The review screen's tabs. `suggested` waits for suggested kinds. */
+/** The review screen's tabs. Videos of a suggested kind wait in `waiting`. */
 export type QueueName = 'waiting' | 'topics' | 'new' | 'hidden' | 'reviewed'
 export const QUEUES: QueueName[] = ['waiting', 'topics', 'new', 'hidden', 'reviewed']
 export type ReviewQueueData = {
@@ -45,17 +47,42 @@ const notDecided: Where = { or: [{ choice: { exists: false } }, { choice: { equa
 const notLocked: Where = { locked: { not_equals: true } }
 const notGone: Where = { unavailable: { not_equals: true } }
 
+/** Matches no video. */
+const NOTHING: Where = { and: [{ shown: { equals: true } }, { shown: { not_equals: true } }] }
+
+/**
+ * Every video the public can read on these sites (every site for `null`), as the read rule for videos says it
+ * (`publicVideoOnSite`), for the New queue. A site's hidden podcasts and shows are read with the site's own setting
+ * only for the request's own site (or without scope); for any other site, whose setting can't be asked for, every
+ * episode that might be hidden is left out. A read that fails throws, so the queue isn't drawn.
+ */
+export async function publicNowWhere(o: ResolvedOptions, req: PayloadRequest, sites: SiteId[] | null): Promise<Where> {
+  if (!o.scope.field) return publicVideoOnSite(o, null, await hiddenPlaylists(o, hostReq(req), null))
+  const list = (sites ?? (await sitesWithCreators(req.payload, o))).filter((s): s is SiteId => s !== null)
+  const own = await siteOf(o, req)
+  const parts: Where[] = []
+  for (const site of list) {
+    const ownSite = own !== null && String(own) === String(site)
+    parts.push(publicVideoOnSite(o, site, await hiddenPlaylists(o, hostReq(req), site, ownSite ? undefined : 'hide')))
+  }
+  if (!parts.length) return NOTHING
+  return parts.length === 1 ? parts[0]! : { or: parts }
+}
+
 /**
  * What each queue holds. Every queue is also kept to the person's sites, and read with their own access.
  *
- * - `waiting`: the curator's yes for picked videos and feed-only ones (`waitingWhere`).
+ * - `waiting`: what waits for a curator's yes (`waitingWhere`): picked videos, feed-only ones and videos of a
+ *   suggested kind, none of them public.
  * - `topics`: videos whose topic state is `review`, not decided by a person.
- * - `new`: shown by the rules, not yet looked at by a person (no choice, not locked).
+ * - `new`: videos the public can see by the rules (`publicNow`, from `publicNowWhere`), checked by the API, not yet
+ *   looked at by a person (no choice, not locked). Without `publicNow` there's no New queue (null), so it can never
+ *   list a video the public can't see.
  * - `hidden`: hidden because of their kind (or not being about the site's subject), checked by the API, not decided,
- *   not locked; channel rules and picked videos waiting for a yes are left out.
+ *   not locked; channel rules, suggested kinds and picked videos waiting for a yes are left out.
  * - `reviewed`: decided by a person.
  */
-export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[] | null): Where | null {
+export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[] | null, publicNow?: Where): Where | null {
   const site: Where[] = o.scope.field && sites !== null ? [{ [o.scope.field]: { in: sites } }] : []
   switch (queue) {
     case 'waiting':
@@ -63,7 +90,7 @@ export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[]
     case 'topics':
       return o.topics ? { and: [{ [topicNames(o).state]: { equals: 'review' } }, notDecided, notGone, ...site] } : null
     case 'new':
-      return { and: [{ shown: { equals: true } }, notDecided, notLocked, notGone, { source: { equals: 'api' } }, ...site] }
+      return publicNow ? { and: [publicNow, notDecided, notLocked, notGone, { source: { equals: 'api' } }, ...site] } : null
     case 'hidden':
       return {
         and: [
@@ -106,8 +133,10 @@ export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?:
     const creator = typeof input.creator === 'string' && /^[\w-]{1,64}$/.test(input.creator) ? input.creator : null
     const kind = typeof input.kind === 'string' && o.kinds.some((k) => k.value === input.kind) ? input.kind : null
     const filters: Where[] = [...(creator ? [{ creator: { equals: creator } }] : []), ...(kind ? [{ kind: { equals: kind } }] : [])]
+    // What the public can see now, read once for New's list and its count.
+    const publicNow = await publicNowWhere(o, req, who.sites)
     const whereOf = (q: QueueName): Where | null => {
-      const base = queueWhere(o, q, who.sites)
+      const base = queueWhere(o, q, who.sites, publicNow)
       return base ? { and: [base, ...filters] } : null
     }
     const where = whereOf(queue)

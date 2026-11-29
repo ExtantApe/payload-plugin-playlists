@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 import { Player } from '../client/Player.js'
 import { creatorDisplayName, creatorFullName, type NamedCreator } from '../names.js'
-import type { CreatorCard, CreatorListData, CreatorPageData, VideoCard, VideoPageData, VideosData } from '../server/public.js'
+import type { CreatorCard, CreatorListData, CreatorPageData, ShowCard, VideoCard, VideoPageData, VideosData } from '../server/public.js'
 import { isError, type Result } from '../server/result.js'
 import { clock, clockWords, day, LINK_TARGET } from '../ui.js'
 import { DefaultEmpty, DefaultShell, PageProblem, type EmptySlot, type ShellSlot, type TopicFilterSlot } from './slots.js'
@@ -30,10 +30,14 @@ export const TEXT = {
   pageOf: 'Page {page} of {pages}',
   type: 'Type',
   allTypes: 'All types',
+  featured: 'Featured',
   by: 'By',
   published: 'Published',
   length: 'Length',
   comingSoon: 'Coming soon',
+  podcast: 'Podcast',
+  show: 'Show',
+  episodeOf: 'From',
 } as const
 export type PageText = { [K in keyof typeof TEXT]: string }
 
@@ -45,6 +49,11 @@ export type WatchPaths = {
   creator: (slug: string) => string
   /** A video's page, e.g. `/watch/v/<youtubeId>`. */
   video: (youtubeId: string) => string
+  /**
+   * The page of a podcast or show with an entry of its own, e.g. `/watch/c/<creator>/<show>`. Without it, such an
+   * entry is listed and badged with no link.
+   */
+  show?: (creatorSlug: string, showSlug: string) => string
 }
 
 /** What every page takes besides its data. All optional but `paths`. */
@@ -92,6 +101,35 @@ export function Badge({ children }: { children: ReactNode }) {
   )
 }
 
+/** A podcast's or show's small picture. Decorative: its name is always beside it. */
+function ShowLogo({ src, size }: { src: string | null; size: number }) {
+  return src ? <img src={src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" width={size} height={size} style={{ borderRadius: 4, flex: 'none', objectFit: 'cover', width: size, height: size }} /> : null
+}
+
+/** The podcast or show a video is an episode of: its logo and name, linked to its own entry when it has one. */
+function ShowBadge({ show, creatorSlug, slots }: { show: NonNullable<VideoCard['show']>; creatorSlug: string | null; slots: PageSlots }) {
+  const t = words(slots)
+  const inside = (
+    <>
+      <ShowLogo src={show.logo} size={20} />
+      <span>
+        <span style={SR}>{t.episodeOf} </span>
+        {show.name}
+      </span>
+    </>
+  )
+  const href = show.own && creatorSlug && slots.paths.show ? slots.paths.show(creatorSlug, show.slug) : null
+  return href ? (
+    <a href={href} className="wl-show" style={{ ...LINK_TARGET, gap: '0.35rem' }}>
+      {inside}
+    </a>
+  ) : (
+    <span className="wl-show" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+      {inside}
+    </span>
+  )
+}
+
 /**
  * A creator's name in a tight space. With a short name, that is what's seen; the full name is the hover text and what
  * a screen reader says. Without one, the full name is plain text.
@@ -134,6 +172,7 @@ export function VideoGrid({ videos, slots, headingLevel = 2, showCreator = true 
                   <CreatorName creator={v.creator} />
                 </a>
               ) : null}
+              {v.show ? <ShowBadge show={v.show} creatorSlug={v.creator?.slug ?? null} slots={slots} /> : null}
               {v.publishedAt ? (
                 <time dateTime={v.publishedAt}>
                   <span style={SR}>{t.published} </span>
@@ -222,6 +261,28 @@ function CreatorSummary({ creator, slots, link }: { creator: CreatorCard; slots:
   )
 }
 
+/** A podcast or show with an entry of its own: its logo, its name, whose it is, and Coming soon while it has no video showing. */
+function ShowEntry({ show, creator, slots, link }: { show: ShowCard; creator: CreatorCard; slots: PageSlots; link: boolean }) {
+  const t = words(slots)
+  const href = link && slots.paths.show ? slots.paths.show(creator.slug, show.slug) : null
+  return (
+    <>
+      <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+        <ShowLogo src={show.logo} size={56} />
+        {link ? <h2 style={{ fontSize: '1.125rem', margin: 0 }}>{href ? <a href={href} style={LINK_TARGET}>{show.name}</a> : show.name}</h2> : null}
+      </div>
+      <p style={{ margin: '0.25rem 0 0', display: 'flex', flexWrap: 'wrap', gap: '0 0.75rem', alignItems: 'center' }}>
+        <Badge>{show.kind === 'show' ? t.show : t.podcast}</Badge>
+        <a href={slots.paths.creator(creator.slug)} style={LINK_TARGET}>
+          <span style={SR}>{t.by} </span>
+          {creator.name}
+        </a>
+        {show.comingSoon ? <Badge>{t.comingSoon}</Badge> : null}
+      </p>
+    </>
+  )
+}
+
 /** The creator list. */
 export function CreatorListPage({ result, slots }: { result: Result<CreatorListData>; slots: PageSlots }) {
   const t = words(slots)
@@ -231,13 +292,20 @@ export function CreatorListPage({ result, slots }: { result: Result<CreatorListD
       {(data) =>
         data.creators.length ? (
           <ul className="wl-creators" style={GRID}>
-            {data.creators.map((c) => (
+            {data.creators.flatMap((c) => [
               <li key={c.id}>
                 <article>
                   <CreatorSummary creator={c} slots={slots} link />
                 </article>
-              </li>
-            ))}
+              </li>,
+              ...c.shows.map((s) => (
+                <li key={`${c.id}:${s.slug}`}>
+                  <article className="wl-show-entry">
+                    <ShowEntry show={s} creator={c} slots={slots} link />
+                  </article>
+                </li>
+              )),
+            ])}
           </ul>
         ) : (
           <Empty title={t.noCreators} body={t.noCreatorsBody} />
@@ -247,15 +315,15 @@ export function CreatorListPage({ result, slots }: { result: Result<CreatorListD
   )
 }
 
-/** One creator and their videos. */
+/** One creator and their videos, or one of their podcasts or shows when the data names it. */
 export function CreatorPage({ result, slots }: { result: Result<CreatorPageData>; slots: PageSlots }) {
   const t = words(slots)
   const Empty = slots.Empty ?? DefaultEmpty
   return (
-    <Frame slots={slots} title={(d: CreatorPageData) => d.creator.name} result={result}>
+    <Frame slots={slots} title={(d: CreatorPageData) => d.show?.name ?? d.creator.name} result={result}>
       {(data) => (
         <>
-          <CreatorSummary creator={data.creator} slots={slots} link={false} />
+          {data.show ? <ShowEntry show={data.show} creator={data.creator} slots={slots} link={false} /> : <CreatorSummary creator={data.creator} slots={slots} link={false} />}
           <h2>{t.videos}</h2>
           {data.videos.length ? <VideoGrid videos={data.videos} slots={slots} headingLevel={3} showCreator={false} /> : <Empty title={t.noVideos} body={t.noVideosBody} action={{ href: slots.paths.videos, label: t.allVideos }} />}
           <Pages page={data.page} pages={data.pages} slots={slots} />
@@ -263,6 +331,16 @@ export function CreatorPage({ result, slots }: { result: Result<CreatorPageData>
       )}
     </Frame>
   )
+}
+
+/**
+ * The kind tabs after the first. A shown kind always has its tab. A kind with a tab of its own has one once it has a
+ * video, or while it's the one chosen, so an empty tab isn't offered. Data without `tabs` falls back to `kinds`.
+ */
+function tabsToShow(data: VideosData): { label: string; value: string }[] {
+  if (!Array.isArray(data.tabs)) return data.kinds
+  const shown = new Set(data.kinds.map((k) => k.value))
+  return data.tabs.filter((tab) => tab.kind !== null && (shown.has(tab.kind) || tab.count > 0 || tab.kind === data.kind)).map((tab) => ({ label: tab.label ?? tab.kind!, value: tab.kind! }))
 }
 
 /** The video grid page, with the site's topic filter above it and a kind filter as plain links. */
@@ -275,12 +353,12 @@ export function VideosPage({ result, slots }: { result: Result<VideosData>; slot
       {(data) => (
         <>
           {TopicFilter ? <TopicFilter topic={data.topic} kind={data.kind} /> : null}
-          {slots.kindHref && data.kinds.length > 1 ? (
+          {slots.kindHref && tabsToShow(data).length > 1 ? (
             <nav aria-label={t.type} className="wl-kinds">
               <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 1rem', display: 'flex', flexWrap: 'wrap', gap: '0 1rem' }}>
-                {[{ label: t.allTypes, value: null as string | null }, ...data.kinds].map((k) => (
+                {[{ label: data.featured ? t.featured : t.allTypes, value: null as string | null }, ...tabsToShow(data)].map((k) => (
                   <li key={k.value ?? ''}>
-                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'true' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
+                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'page' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
                       {k.label}
                     </a>
                   </li>
@@ -315,6 +393,7 @@ export function VideoPage({ result, slots, loadOnClick = true }: { result: Resul
                 <CreatorName creator={v.creator} />
               </a>
             ) : null}
+            {v.show ? <ShowBadge show={v.show} creatorSlug={v.creator?.slug ?? null} slots={slots} /> : null}
             {v.publishedAt ? (
               <time dateTime={v.publishedAt}>
                 <span style={SR}>{t.published} </span>

@@ -11,9 +11,9 @@ import { optionsOf } from '../sync.js'
 import { LINK_TARGET } from '../ui.js'
 
 const TABS: Record<QueueName, { label: string; hint: string }> = {
-  waiting: { label: 'Waiting', hint: 'Picked and feed-only videos that wait for a yes.' },
+  waiting: { label: 'Waiting', hint: 'Picked videos, feed-only ones and videos of a suggested kind. None of them is public until a curator says yes.' },
   topics: { label: 'Topic pages', hint: 'Videos that wait for a yes before going on topic pages. Either answer keeps the sync from changing the video, so a hidden one stays hidden until someone shows it.' },
-  new: { label: 'New', hint: 'Shown by the rules, not yet looked at by a person. Hide any that shouldn’t be shown. Saving a kind the site doesn’t show hides the video too.' },
+  new: { label: 'New', hint: 'The public can see these now, by the rules, and no person has looked at them yet. Hide any that shouldn’t be shown. Saving a kind the site doesn’t show hides the video as an Always hide. Saving a suggested kind hides it too, and it waits under Waiting for a curator’s yes.' },
   hidden: { label: 'Hidden by kind', hint: 'Hidden because of their kind. Show any that should be shown. A corrected kind is saved, and the video stays hidden until someone shows it.' },
   reviewed: { label: 'Reviewed', hint: 'Videos a person has decided, newest change first. Change a decision here.' },
 }

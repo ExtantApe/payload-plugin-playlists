@@ -170,6 +170,25 @@ describe('ReviewQueue on the other tabs', () => {
     expect(screen.getByText('1 video is shown by the rules, not yet looked at by a person.')).toBeTruthy()
   })
 
+  it('New: a suggested kind is said as hidden and waiting, and the video leaves New for Waiting', async () => {
+    const fetcher = vi.fn(async () => answer(200, { doc: { id: 'id1', kind: 'unboxing', choice: null, shown: false, hiddenReason: 'Suggested: Unboxing' } }))
+    render(<ReviewQueue queue="new" rows={[row(1), row(2)]} total={2} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Unboxing', value: 'unboxing' }]} fetcher={fetcher as never} />)
+    fireEvent.change(screen.getAllByLabelText('Kind')[0]!, { target: { value: 'unboxing' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kind Unboxing: Made-up video 1. Saved and hidden: Unboxing videos wait for a curator’s yes. It’s now under Waiting.'))
+    expect(call(fetcher)).toMatchObject({ method: 'PATCH', body: { kind: 'unboxing' } })
+    expect(screen.queryByRole('article', { name: 'Made-up video 1' })).toBeNull()
+  })
+
+  it('New: a saved kind that comes back hidden for any other reason is never said as saved and still shown', async () => {
+    const fetcher = vi.fn(async () => answer(200, { doc: { id: 'id1', kind: 'build', shown: false } }))
+    render(<ReviewQueue queue="new" rows={[row(1), row(2)]} total={2} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Build', value: 'build' }]} fetcher={fetcher as never} />)
+    fireEvent.change(screen.getAllByLabelText('Kind')[0]!, { target: { value: 'build' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kind Build: Made-up video 1. Saved and hidden.'))
+    expect(screen.queryByRole('article', { name: 'Made-up video 1' })).toBeNull()
+  })
+
   it('Reviewed: a hidden kind on an Always show video says it is still shown, and the row keeps its decision', async () => {
     const fetcher = vi.fn(async () => answer(200, { doc: { id: 'id1', kind: 'vlog', choice: 'show', shown: true } }))
     render(<ReviewQueue queue="reviewed" rows={[row(1, { choice: 'show' })]} total={1} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Vlog', value: 'vlog' }]} fetcher={fetcher as never} />)

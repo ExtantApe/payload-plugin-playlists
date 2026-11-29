@@ -7,6 +7,8 @@
  * errors carry YouTube's message with the key cut out, never the URL.
  */
 
+import { showCover } from './ids.js'
+
 export type YtChannel = { id: string; title: string; description: string; avatar: string | null; uploads: string }
 export type YtVideo = {
   id: string
@@ -54,13 +56,24 @@ export function scrub(message: string, key: string): string {
   return out.replace(/https?:\/\/\S+/g, '[url]').slice(0, 300)
 }
 
-type Thumbs = Record<string, { url: string } | undefined>
+type Thumbs = Record<string, { url: string; width?: number; height?: number } | undefined>
 const thumb = (t?: Thumbs) => t?.maxres?.url ?? t?.high?.url ?? t?.medium?.url ?? t?.default?.url ?? null
+
+/**
+ * A playlist's own cover among its thumbnails. YouTube may fill some sizes with an episode's video thumbnail; those are
+ * never used. Of the rest, square ones first, then the largest.
+ */
+export function playlistCover(thumbnails?: Thumbs): string | null {
+  const own = Object.values(thumbnails ?? {}).filter((t): t is NonNullable<Thumbs[string]> => Boolean(t && showCover(t.url)))
+  const square = (t: { width?: number; height?: number }) => (t.width && t.height && t.width === t.height ? 1 : 0)
+  own.sort((a, b) => square(b) - square(a) || (b.width ?? 0) - (a.width ?? 0))
+  return own[0]?.url ?? null
+}
 
 export type DataApi = ReturnType<typeof dataApi>
 
 /** Each method's cost in units, before it's called, so the ledger can refuse first. */
-export const COST = { channel: 1, playlistPage: 1, videos: 1, playlistTitle: 1 } as const
+export const COST = { channel: 1, playlistPage: 1, videos: 1, playlistTitle: 1, channelPlaylists: 1 } as const
 
 export function dataApi(key: string, fetcher: typeof fetch) {
   if (typeof key !== 'string' || !key) throw new Error('Playlists: the Data API needs a key.')
@@ -100,6 +113,17 @@ export function dataApi(key: string, fetcher: typeof fetch) {
     async playlistPage(playlistId: string, pageToken?: string) {
       const body = await get<{ items?: { contentDetails: { videoId: string } }[]; nextPageToken?: string }>('playlistItems', { part: 'contentDetails', playlistId, maxResults: 50, pageToken })
       return { ids: (body.items ?? []).map((i) => i.contentDetails.videoId), next: body.nextPageToken ?? null }
+    },
+    /**
+     * One page of a channel's public playlists, with whether YouTube marks each as a podcast and its own cover. When
+     * YouTube leaves the status out, nothing is marked, and people add podcasts and shows by hand.
+     */
+    async channelPlaylists(channelId: string, pageToken?: string) {
+      const body = await get<{ items?: { id: string; snippet?: { title?: string; thumbnails?: Thumbs }; status?: { podcastStatus?: string } }[]; nextPageToken?: string }>('playlists', { part: 'snippet,status', channelId, maxResults: 50, pageToken })
+      return {
+        playlists: (body.items ?? []).map((p) => ({ id: p.id, title: p.snippet?.title ?? '', podcast: p.status?.podcastStatus === 'enabled', cover: playlistCover(p.snippet?.thumbnails) })),
+        next: body.nextPageToken ?? null,
+      }
     },
     async playlistTitle(playlistId: string) {
       const body = await get<{ items?: { snippet: { title: string } }[] }>('playlists', { part: 'snippet', id: playlistId })

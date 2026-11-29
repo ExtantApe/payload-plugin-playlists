@@ -107,7 +107,7 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
    * change is a plain update with the person's own access, which takes the claim, locks the video against the sync and
    * counts as a person's decision. `stays` keeps the row on the list (the Reviewed queue, or a new kind).
    */
-  const save = async (row: ReviewQueueRow, data: Record<string, unknown>, said: string, stays = false, after?: (doc: { choice?: unknown; shown?: unknown }) => { said: string; stays: boolean }) => {
+  const save = async (row: ReviewQueueRow, data: Record<string, unknown>, said: string, stays = false, after?: (doc: { choice?: unknown; shown?: unknown; hiddenReason?: unknown }) => { said: string; stays: boolean }) => {
     if (running.current) return
     running.current = true
     setBusy(row.id)
@@ -121,7 +121,7 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       })
-      const body = (await res.json().catch(() => null)) as { errors?: { message?: string }[]; doc?: { choice?: unknown; shown?: unknown } } | null
+      const body = (await res.json().catch(() => null)) as { errors?: { message?: string }[]; doc?: { choice?: unknown; shown?: unknown; hiddenReason?: unknown } } | null
       if (!res.ok) {
         const why = WHY[res.status] ?? body?.errors?.[0]?.message ?? 'Try again in a minute.'
         setStatus('')
@@ -252,9 +252,14 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
                           }
                           const label = kindLabel(kind)
                           void save(row, { kind }, '', true, (doc) => {
+                            // A suggested kind: hidden with no choice, waiting for any curator's yes.
+                            if (doc.shown !== true && (doc.choice ?? null) === null && typeof doc.hiddenReason === 'string' && doc.hiddenReason.startsWith('Suggested: '))
+                              return { said: `Kind ${label}: ${row.title}. Saved and hidden: ${label} videos wait for a curator’s yes. It’s now under Waiting.`, stays: queue === 'reviewed' }
                             // Newly hidden by the kind: it's now an Always hide, so it moves to Reviewed.
                             if (doc.choice === 'hide' && row.choice !== 'hide') return { said: `Kind ${label}: ${row.title}. Saved and hidden, because the site doesn’t show ${label} videos.${queue === 'reviewed' ? '' : ' It’s now under Reviewed.'}`, stays: queue === 'reviewed' }
                             if (doc.shown === true && doc.choice === 'show') return { said: `Kind ${label}: ${row.title}. Saved. Still shown, because a person chose Always show.`, stays: true }
+                            // Anything else that leaves New hidden is said as hidden, never as still shown.
+                            if (queue === 'new' && doc.shown !== true) return { said: `Kind ${label}: ${row.title}. Saved and hidden.`, stays: false }
                             return { said: `Kind ${label}: ${row.title}. Saved.`, stays: true }
                           })
                         }}>

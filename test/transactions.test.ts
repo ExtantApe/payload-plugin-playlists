@@ -28,11 +28,13 @@ const rows: Record<string, Record<string, unknown>[]> = {
 }
 
 let finds: Args[]
+let counts: Args[]
 let distincts: Args[]
 let updates: Args[]
 let req: PayloadRequest
 beforeEach(() => {
   finds = []
+  counts = []
   distincts = []
   updates = []
   const payload = {
@@ -42,6 +44,11 @@ beforeEach(() => {
       finds.push(args)
       const docs = rows[args.collection] ?? []
       return { docs, page: 1, totalPages: 1, totalDocs: docs.length }
+    },
+    // The tab counts: written down apart from the finds.
+    count: async (args: Args) => {
+      counts.push(args)
+      return { totalDocs: (rows[args.collection] ?? []).length }
     },
     // Which creators have a video: one grouped read, written down apart from the finds.
     findDistinct: async (args: Args) => {
@@ -113,6 +120,14 @@ describe('finds that can run inside a request’s transaction don’t paginate',
     expect(finds).toHaveLength(1)
     expect(split.rest).toEqual([])
     expect(split.paged.map((f) => f.collection)).toEqual(['videos'])
+    // The tab counts come after the list, one at a time, each as the visitor with access checked. The open tab's
+    // count is the list's own total, so no count is sent for it.
+    expect(counts.map((c) => c.collection)).toEqual(['videos', 'videos', 'videos'])
+    for (const c of counts) {
+      expect(c.overrideAccess).toBe(false)
+      expect(c.req!.transactionID).toBe(TRANSACTION)
+      expect((c.req as { user?: unknown }).user).toBeNull()
+    }
   })
 
   it('every public find is made with the request, as a signed-out visitor, with access checked', async () => {

@@ -1,7 +1,7 @@
 import type { CollectionConfig, PayloadRequest } from 'payload'
 import { describe, expect, it } from 'vitest'
 
-import { createAccess, curateAccess, editAccess, exactlyTrue, queryGuard, staffField, readCreators, readVideos } from '../src/access.js'
+import { closeMarkAfter, closeMarkOnRead, createAccess, curateAccess, editAccess, exactlyTrue, queryGuard, staffField, readCreators, readVideos } from '../src/access.js'
 import { queueSitesOf } from '../src/curation.js'
 import { protect, functionsOf } from '../src/protect.js'
 import { playlists, checkOptions, computeShown, dataApi, isDue, isShort, lastSlot, parseFeed, ruleHide, seconds, youtubeImage, channelIdOf, YouTubeError, SYNC_CONTEXT, type PlaylistsOptions } from '../src/index.js'
@@ -278,10 +278,33 @@ describe('the query guard on its own', () => {
 
 describe('internal field access on its own', () => {
   const field = (sites: string[], admin = false) => staffField(checkOptions(base({ sitesFor: () => sites, isAdmin: () => admin }), config)) as unknown as (a: { req: PayloadRequest; doc?: Record<string, unknown> }) => Promise<boolean>
-  it('without a record (a filter), only someone with a role or an admin passes', async () => {
+  it('without a record (a filter), an admin passes, and someone with a role only on a query the guard kept to their sites', async () => {
     expect(await field([])({ req: { ...req } })).toBe(false)
-    expect(await field(['A'])({ req: { ...req } })).toBe(true)
+    expect(await field(['A'])({ req: { ...req } })).toBe(false)
     expect(await field([], true)({ req: { ...req } })).toBe(true)
+    const hook = queryGuard(checkOptions(base({ sitesFor: () => ['A'] }), config), { own: ['claim'] }) as unknown as (a: { args: Record<string, unknown>; collection: unknown; operation: string; req: PayloadRequest }) => Promise<{ req: PayloadRequest }>
+    // The collection as Payload holds it: the guard last before the operation, the mark's closing hooks first after it.
+    const collection = { slug: 'videos', fields: [{ name: 'claim', type: 'text' }, { name: 'title', type: 'text' }, { name: 'tenant', type: 'text' }], hooks: { beforeOperation: [hook], beforeRead: [closeMarkOnRead], afterOperation: [closeMarkAfter] } }
+    const guard = (a: { args: Record<string, unknown>; operation: string; req: PayloadRequest }) => hook({ ...a, collection })
+    const outer = { t: (k: string) => k } as unknown as PayloadRequest
+    const scoped = await guard({ args: { where: { claim: { exists: true } }, req: outer }, operation: 'read', req: outer })
+    expect(await field(['A'])({ req: scoped.req })).toBe(true)
+    // The same query on a collection whose hooks are out of place gets no pass.
+    const misplaced = await hook({ args: { where: { claim: { exists: true } }, req: outer }, collection: { ...collection, hooks: { ...collection.hooks, beforeOperation: [hook, () => undefined] } }, operation: 'read', req: outer })
+    expect(await field(['A'])({ req: misplaced.req })).toBe(false)
+    // A path the collection's fields don't have, or one through a relationship not named as a crossing, gets no pass.
+    const unknown = await guard({ args: { where: { claim: { exists: true }, 'other.claim': { exists: true } }, req: outer }, operation: 'read', req: outer })
+    expect(await field(['A'])({ req: unknown.req })).toBe(false)
+    // The request the query came in on, and so every other query on it, gets no pass.
+    expect(await field(['A'])({ req: outer })).toBe(false)
+    // A query that doesn't need the pass closes one it inherited from an outer query.
+    const inner = await guard({ args: { where: { title: { exists: true } }, req: scoped.req }, operation: 'read', req: scoped.req })
+    expect(await field(['A'])({ req: inner.req })).toBe(false)
+    // A nested query in a value or a filtered join gets no pass.
+    const nested = await guard({ args: { where: { claim: { exists: true }, rel: { contains: { claim: { exists: true } } } }, req: outer }, operation: 'read', req: outer })
+    expect(await field(['A'])({ req: nested.req })).toBe(false)
+    const joined = await guard({ args: { where: { claim: { exists: true } }, joins: { notes: { where: { title: { exists: true } } } }, req: outer }, operation: 'read', req: outer })
+    expect(await field(['A'])({ req: joined.req })).toBe(false)
   })
   it('with a record, only its own site’s curators and editors', async () => {
     expect(await field(['A'])({ req: { ...req }, doc: { tenant: 'A' } })).toBe(true)
