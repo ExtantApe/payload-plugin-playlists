@@ -12,8 +12,8 @@ afterEach(cleanup)
 
 const paths: PageSlots['paths'] = { videos: '/watch', creator: (s) => `/watch/c/${s}`, video: (id) => `/watch/v/${id}` }
 const slots: PageSlots = { paths, pageHref: (n) => `/watch?page=${n}`, kindHref: (k) => (k ? `/watch?kind=${k}` : '/watch') }
-const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }] }
-const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha' }, ...extra })
+const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], shows: [] }
+const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha' }, show: null, ...extra })
 const kinds = [
   { label: 'Care', value: 'care' },
   { label: 'Build', value: 'build' },
@@ -144,7 +144,7 @@ describe('the creator list and a creator’s page', () => {
   })
 
   it('a creator’s page: their name as the h1, their videos under an h2 with h3 cards, and no link back to themselves on each card', () => {
-    render(<CreatorPage result={{ creator, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 2, name: 'Videos' })).toBeTruthy()
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
@@ -194,7 +194,7 @@ describe('nothing is kept in the browser', () => {
     const get = vi.spyOn(Storage.prototype, 'getItem')
     render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, kind: null, topic: null }} slots={slots} />)
     render(<CreatorListPage result={{ creators: [creator] }} slots={slots} />)
-    render(<CreatorPage result={{ creator, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
     render(<VideoPage result={{ video: { ...video(3), description: '', topics: [] } }} slots={slots} />)
     fireEvent.click(screen.getByRole('button', { name: 'Play: Made-up video 3' }))
     expect(set).not.toHaveBeenCalled()

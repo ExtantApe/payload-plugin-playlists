@@ -76,7 +76,7 @@ describe('the public server functions', () => {
     const r = (await listCreators(await visitor('A'))) as Doc
     expect(r.creators.map((c: Doc) => c.name).sort()).toEqual(['Made-up Alpha', 'Made-up Picked'])
     const alpha = r.creators.find((c: Doc) => c.name === 'Made-up Alpha')
-    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'id', 'name', 'slug', 'website'])
+    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'id', 'name', 'shows', 'slug', 'website'])
     expect(alpha).toMatchObject({ slug: 'made-up-alpha', bio: 'Made-up bio', website: 'https://example.test/alpha', avatar: 'https://yt3.ggpht.com/made-up', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: channelId('alpha') }] })
     expect(Object.keys(alpha.channels[0]).sort()).toEqual(['channelId', 'handle', 'title'])
     for (const s of SECRETS) expect(JSON.stringify(r)).not.toContain(s)
@@ -86,7 +86,7 @@ describe('the public server functions', () => {
     const seen = await listVideos(await visitor('A'))
     expect(titles(seen)).toEqual(['Made-up build', 'Made-up care', 'Made-up chosen'])
     expect((seen as Doc).videos[0].title).toBe('Made-up chosen')
-    expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'thumbnail', 'title', 'youtubeId'])
+    expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'show', 'thumbnail', 'title', 'youtubeId'])
     expect((seen as Doc).videos[0]).toMatchObject({ kindLabel: 'Care', creator: { name: 'Made-up Picked', slug: 'made-up-picked' } })
     expect((seen as Doc).kinds.map((k: Doc) => k.value)).toEqual(['care', 'species-profile', 'build'])
     for (const p of [member, curator, staff, admin]) expect(await listVideos(await reqOf(p, 'A'))).toEqual(seen)
@@ -120,7 +120,14 @@ describe('the public server functions', () => {
   it('a creator’s page: unlisted, asked out, another site’s and missing all get the same answer', async () => {
     const ok = (await getCreator(await visitor('A'), { slug: 'made-up-alpha' })) as Doc
     expect(ok.creator.name).toBe('Made-up Alpha')
-    expect(titles(ok)).toEqual(['Made-up build', 'Made-up care'])
+    // Every made-up video here is in the playlist of an old "own filter" rule, which still has an entry of its own:
+    // the creator's page leaves its episodes out, and the entry's page lists them.
+    expect(titles(ok)).toEqual([])
+    expect(ok.creator.shows).toEqual([{ slug: 'made-up-own-filter', name: 'Made-up own filter', kind: 'show', logo: null, comingSoon: false }])
+    const entry = (await getCreator(await visitor('A'), { slug: 'made-up-alpha', show: 'made-up-own-filter' })) as Doc
+    expect(titles(entry)).toEqual(['Made-up build', 'Made-up care'])
+    expect(entry.show).toEqual({ slug: 'made-up-own-filter', name: 'Made-up own filter', kind: 'show', logo: null, comingSoon: false })
+    expect(entry.videos[0].show).toEqual({ slug: 'made-up-own-filter', name: 'Made-up own filter', logo: null, own: true })
     const missing = await getCreator(await visitor('A'), { slug: 'no-such-creator' })
     expect(missing).toEqual({ error: { code: 'notFound', message: MESSAGES.notFound } })
     for (const slug of ['made-up-unlisted', 'made-up-asked-out', 'made-up-beta', '', 5, { like: 'made' }, undefined]) expect(await getCreator(await visitor('A'), { slug })).toEqual(missing)

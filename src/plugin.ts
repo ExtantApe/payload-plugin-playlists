@@ -1,6 +1,7 @@
 import type { Config, Plugin } from 'payload'
 
 import { creatorsCollection, PACKAGE, usageCollection, videosCollection } from './collections.js'
+import { YOUTUBE_IMAGE_HOSTS } from './ids.js'
 import { keepNoCopy, keepShape } from './noCopy.js'
 import { functionsOf, protect } from './protect.js'
 import type { Option, ResolvedOptions, PlaylistsOptions } from './types.js'
@@ -84,6 +85,22 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
       if (!isFn(fn)) fail(`\`overrides.${k}\` must be a function (collection) => collection.`)
     }
   }
+  const shows = options.shows
+  if (shows !== undefined && (!shows || typeof shows !== 'object')) fail('`shows` must be an object, or left out.')
+  for (const k of ['siteDisplay', 'get'] as const) if (shows?.[k] !== undefined && !isFn(shows[k])) fail(`\`shows.${k}\` must be a function, or left out.`)
+  const coverHosts = shows?.coverHosts ?? YOUTUBE_IMAGE_HOSTS
+  if (!Array.isArray(coverHosts) || !coverHosts.length || coverHosts.some((h) => typeof h !== 'string' || !(h === '*' || /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h)))) fail('`shows.coverHosts` must list host names in lowercase, such as "images.example.com", or "*" for any public host.')
+  let showsMedia: ResolvedOptions['showsMedia'] = null
+  if (shows?.media !== undefined) {
+    const m = shows.media
+    if (!m || typeof m !== 'object' || typeof m.collection !== 'string' || !m.collection) fail('`shows.media` needs `collection`, the slug of an upload collection.')
+    const target = (config.collections ?? []).find((c) => c.slug === m.collection)
+    if (!target) fail(`\`shows.media.collection\` names "${m.collection}", which isn’t a collection here.`)
+    if (!target!.upload) fail(`\`shows.media.collection\` names "${m.collection}", which isn’t an upload collection.`)
+    if (m.siteField !== undefined && (typeof m.siteField !== 'string' || !m.siteField)) fail('`shows.media.siteField` must name the field that holds a media record’s site, or be left out.')
+    if (m.data !== undefined && !isFn(m.data)) fail('`shows.media.data` must be a function, or left out.')
+    showsMedia = { collection: m.collection, siteField: m.siteField ?? scope.field ?? null, data: m.data }
+  }
   const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ...(options.collections ?? {}) }
   const existing = new Set((config.collections ?? []).map((c) => c.slug))
   for (const slug of Object.values(collections)) if (existing.has(slug)) fail(`the config already has a "${slug}" collection. Remove it: the plugin adds it.`)
@@ -108,6 +125,8 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     videosDefault,
     descriptionChars,
     adminReviewPath,
+    showsMedia,
+    coverHosts: [...coverHosts],
   }
 }
 

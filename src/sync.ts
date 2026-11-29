@@ -2,10 +2,14 @@ import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue, idOf } from './access.js'
 import { ownContext, syncContext, topicNames } from './collections.js'
+import { storeShowCover } from './covers.js'
 import { ledger as makeLedger, type Ledger } from './ledger.js'
 import { FeedError, readFeed, type FeedEntry } from './rss.js'
-import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, youtubeImage, type ChannelRules } from './rules.js'
+import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtubeImage, type ChannelRules } from './rules.js'
+import { robotsGate } from './robots.js'
+import { safeGet } from './safeFetch.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
+import { showsOf, type ShowRow } from './shows.js'
 import type { Classified, ResolvedOptions, SiteId, PlaylistsNotice } from './types.js'
 import { COST, dataApi, scrub, YouTubeError, type DataApi, type YtVideo } from './youtube.js'
 
@@ -62,7 +66,22 @@ type Channel = {
   rssSeen?: string | null
   [k: string]: unknown
 }
-type Creator = { id: string; name: string; bio?: string | null; avatar?: string | null; channels?: Channel[] | null; doNotFeature?: boolean | null; syncingSince?: string | null; [k: string]: unknown }
+/** The sync's notes between runs, stored on the creator as `syncState`. */
+type SyncState = {
+  /** When the channels' playlists were last read for podcasts. */
+  showsAt?: string | null
+  /** The show playlists whose videos were last matched against every stored video. */
+  showsRead?: string | null
+  /** When the shows' covers were last looked at. */
+  coversAt?: string | null
+  /** Playlists the sync found as podcasts and a person removed: never added again. */
+  removedShows?: string[]
+}
+/** Podcasts are looked for, and covers looked at, once a day. */
+export const SHOWS_EVERY_MS = 24 * 3_600_000
+/** Pages of a channel's playlists one sync reads (1 unit each). */
+const CHANNEL_PLAYLIST_PAGES = 10
+type Creator = { id: string; name: string; bio?: string | null; avatar?: string | null; channels?: Channel[] | null; shows?: ShowRow[] | null; syncState?: SyncState | null; doNotFeature?: boolean | null; syncingSince?: string | null; [k: string]: unknown }
 type Stored = { id: string; youtubeId: string; locked?: boolean | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null }
 
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -127,6 +146,20 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   let budget = opts.budget ?? 150
   let avatar = creator.avatar ?? null
   let bio = creator.bio ?? null
+  const shows: ShowRow[] = structuredClone(creator.shows ?? [])
+  for (const s of shows) if (typeof s.playlist === 'string') s.playlist = playlistIdOf(s.playlist)
+  const state: SyncState = creator.syncState && typeof creator.syncState === 'object' && !Array.isArray(creator.syncState) ? { ...creator.syncState } : {}
+  const removedShows = new Set(Array.isArray(state.removedShows) ? state.removedShows : [])
+  const since = (at?: string | null) => (at ? nowDate.getTime() - new Date(at).getTime() : Infinity)
+  const forced = Boolean(opts.full || opts.recheck)
+  const showsDue = forced || !(since(state.showsAt) < SHOWS_EVERY_MS)
+  const coversDue = forced || !(since(state.coversAt) < SHOWS_EVERY_MS)
+  let detected = 0
+  const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
+  /** Every podcast's and show's playlist, the old "own filter" rules included. */
+  const showPlaylists = () => showsOf({ shows, channels }).map((s) => s.playlist)
+  /** Each show playlist's videos, once read this run. Null: it couldn't be read, so what's stored stays. */
+  const showLists = new Map<string, Set<string> | null>()
   const usage = await env.ledger.usage()
   const api: DataApi | null = env.key && !usage.quotaStopped ? dataApi(env.key, env.fetcher) : null
   if (env.key && usage.quotaStopped) {
@@ -156,6 +189,55 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       }
     }
   }
+
+  /** The podcasts YouTube marks on one channel, once a day and only on a run that already uses the API for it. */
+  const detect = async (ch: Channel) => {
+    let token: string | undefined
+    for (let page = 0; page < CHANNEL_PLAYLIST_PAGES; page++) {
+      const r = await call(COST.channelPlaylists, () => api!.channelPlaylists(ch.channelId!, token))
+      for (const pl of r.playlists) {
+        const row = shows.find((s) => s.playlist === pl.id)
+        const cover = showCover(pl.cover)
+        if (row) {
+          // A row that's already there keeps everything a person set. Only YouTube's own cover link follows YouTube,
+          // and an empty name is filled in.
+          if (cover || row.detected || !showCover(row.logo)) row.logo = cover
+          if (!row.name?.trim()) row.name = pl.title.slice(0, 60)
+        } else if (pl.podcast && !removedShows.has(pl.id)) {
+          shows.push({ playlist: pl.id, name: pl.title.slice(0, 60), kind: 'podcast', display: 'inherit', logo: cover, detected: true })
+        }
+      }
+      if (!r.next) return
+      token = r.next
+    }
+  }
+  /** Which videos are in each podcast's and show's playlist (1 unit a page), for the ones not read yet this run. */
+  const readShows = async () => {
+    for (const pid of showPlaylists()) {
+      if (showLists.has(pid)) continue
+      const ids = new Set<string>()
+      try {
+        let token: string | undefined
+        for (let page = 0; page < 20; page++) {
+          const r = await call(COST.playlistPage, () => api!.playlistPage(pid, token))
+          for (const v of r.ids) ids.add(v)
+          if (!r.next) break
+          token = r.next
+        }
+        showLists.set(pid, ids)
+      } catch (error) {
+        if (!(error instanceof YouTubeError)) throw error
+        showLists.set(pid, null)
+        notes.push('A podcast’s or show’s playlist couldn’t be read; its episodes stay as they were.')
+      }
+    }
+  }
+  /** A video's podcast and show playlists: from this run's reads, else what's stored for it. */
+  const showPart = (id: string, existing?: Stored): string[] =>
+    showPlaylists().filter((pid) => {
+      const read = showLists.get(pid)
+      return read ? read.has(id) : Boolean(existing?.playlists?.includes(pid))
+    })
 
   const write = async (existing: Stored | undefined, data: Record<string, unknown>) => {
     const scoped = o.scope.field ? { ...data, [o.scope.field]: creator[o.scope.field] !== undefined ? idOf(creator[o.scope.field]) : undefined } : data
@@ -246,6 +328,15 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         if (feed) ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
         continue
       }
+      if (showsDue) {
+        try {
+          await detect(ch)
+          detected++
+        } catch (error) {
+          if (!(error instanceof YouTubeError)) throw error
+          notes.push(`${ch.handle}: the channel’s playlists couldn’t be read for podcasts.`)
+        }
+      }
       // 3. Rule playlists: which videos are in each.
       const rules: ChannelRules = { include: new Set(), exclude: new Set(), topic: new Set(), keywords, minMinutes: ch.minMinutes }
       const inPlaylist = new Map<string, string[]>()
@@ -279,8 +370,10 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           token = r.next
         }
       }
-      const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))
-      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.ruleKey !== ruleKey || !sameSet(d.playlists ?? [], inPlaylist.get(id) ?? []))) wanted.push(id)
+      // A video's stored playlists hold its rule playlists and its podcasts and shows; only the rule ones are judged here.
+      const ofShows = new Set(showPlaylists())
+      const rulePart = (d: Stored) => (d.playlists ?? []).filter((p) => !ofShows.has(p) || inPlaylist.get(d.youtubeId)?.includes(p))
+      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.ruleKey !== ruleKey || !sameSet(rulePart(d), inPlaylist.get(id) ?? []))) wanted.push(id)
       if (!ch.backfillDone && ch.uploads) {
         let next = ch.backfillToken ?? undefined
         while (wanted.length < budget) {
@@ -304,6 +397,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         const batch = ids.slice(i, i + 50)
         details.push(...(await call(COST.videos, () => api.videos(batch))))
       }
+      // A new video is written with its podcast or show, so a hidden show's episode is never public in between.
+      if (details.length) await readShows()
       const toClassify = details.filter((v) => !ruleHide(v, rules) && !known.get(v.id)?.locked)
       let classes = new Map<string, Classified>()
       if (toClassify.length && o.classify) {
@@ -334,7 +429,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           publishedAt: v.publishedAt,
           duration: v.duration,
           thumbnail: youtubeImage(v.thumbnail),
-          playlists: inPlaylist.get(v.id) ?? [],
+          playlists: [...new Set([...(inPlaylist.get(v.id) ?? []), ...showPart(v.id, existing)])],
           ruleKey,
           kind: valid ? c!.kind : null,
           embeddable: v.embeddable,
@@ -349,6 +444,31 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         else if (!hidden) report.review++
       }
       if (feed) ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
+    }
+    // 6. Podcasts and shows. Every stored video is matched against their playlists when this run read one already, when
+    // the list of shows changed, and at the weekly re-check. A run with nothing new spends nothing here.
+    if (showsDue && detected === channels.length) state.showsAt = nowDate.toISOString()
+    const showsKey = showPlaylists().sort().join(',')
+    if (api && showsKey && (forced || showLists.size > 0 || showsKey !== (state.showsRead ?? ''))) {
+      await readShows()
+      const ofShows = new Set(showPlaylists())
+      for (const d of (await storedOf()).values()) {
+        const want = [...new Set([...(d.playlists ?? []).filter((p) => !ofShows.has(p)), ...showPart(d.youtubeId, d)])]
+        if (sameSet(want, d.playlists ?? [])) continue
+        await write(d, { playlists: want })
+        report.updated--
+      }
+      if (![...showLists.values()].includes(null)) state.showsRead = showsKey
+    }
+    if (!showsKey) state.showsRead = null
+    if (o.showsMedia && coversDue) {
+      // robots.txt is read once per host for this run, before any feed, lookup or cover read from that host.
+      const get = robotsGate(o.shows?.get ?? safeGet)
+      for (const row of shows) {
+        const result = await storeShowCover({ payload, o, req: ownContext(req), site, creator: { id: creatorId, name: creator.name }, get }, row).catch(() => 'failed' as const)
+        if (result === 'failed' || result === 'feed-failed') notes.push(`${row.name?.trim() || 'A show'}: ${result === 'failed' ? 'its cover couldn’t be read.' : 'its feed gave no cover, so the one before stays.'}`)
+      }
+      state.coversAt = nowDate.toISOString()
     }
     if (api && (opts.recheck || opts.full)) await recheck(await storedOf(), (b) => call(COST.videos, () => api.videos(b)), write, report)
   } catch (error) {
@@ -374,6 +494,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     id: creatorId,
     data: {
       channels,
+      shows,
+      syncState: state,
       avatar,
       bio,
       lastSyncedAt: nowDate.toISOString(),

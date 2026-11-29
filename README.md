@@ -2,7 +2,7 @@
 
 Playlists for Payload: a curated list of YouTube creators for your site, with rules per channel, RSS checks before any Data API call, a daily unit cap, a curator's yes where you want one, and click-to-play youtube-nocookie embeds.
 
-**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 397 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have their fields but no display or detection yet.
+**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 448 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have never had a real YouTube playlist, feed or podcast directory behind them: detection, show feeds and cover downloads ran only against made-up answers.
 
 ## What it does
 
@@ -17,6 +17,7 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 - One review digest a day per site when videos wait (nothing for an empty queue), and one at once past 25 waiting, through your `notify`. Each goes at most once a day, and the daily one is skipped on a day the "at once" one already went. A send that fails is tried again on the next run.
 - A review queue in the admin (`/admin/playlists-review`) for curators: every waiting video with "Always show" and "Always hide" buttons named with its title, a player to watch it in place, and a live region that says what was saved or refused. The admin nav shows how many wait.
 - A "Sync now" button on each creator, for the site's editors. It reads the creator in full and re-checks its videos, through the same unit ledger, daily cap and run lock, so two clicks run one sync and the second gets "syncing already". A creator rests 10 minutes after any sync before the button works again, and a site can be given its own share of the day's units.
+- Podcasts and shows. The sync reads each channel's playlists once a day and adds the ones YouTube marks as podcasts, and a curator can add any playlist by its link. Each show keeps its episodes under the creator with a badge (`keep`), gets an entry of its own in the creator list (`own`, the default) or keeps its episodes off the public pages (`hide`). A video's own choice wins, then the show's setting, then the creator's, then the site's. An entry of its own is listed once a video of it shows, or earlier with a Coming soon mark. With `shows.media`, the sync downloads each show's cover once into the site's media collection, from YouTube or from the show's own feed, and a curator's own logo always wins.
 - Server functions and page components for the public pages: the creator list, a creator's page, the video grid, and a video's page with the player. The site mounts them in its own routes.
 - The `Player` component shows the thumbnail and a real button named "Play: <title>". YouTube's player (youtube-nocookie.com) loads only after the click, and focus moves to it. A video YouTube won't let be embedded gets a "Watch on YouTube" link instead.
 
@@ -27,7 +28,7 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 | Who | What |
 |---|---|
 | Signed-out visitor, or signed in with no role | Videos that are shown, not gone, from a listed creator who hasn't asked not to be featured, and either a curator's "Always show" or a `rules` creator, on the visitor's site. Listed creators. With scope and no site, nothing. |
-| Curator of a site | Every creator and video of that site, and its review queue; on videos, only `shown`, `choice`, `kind`, `locked` and the topic fields. |
+| Curator of a site | Every creator and video of that site, and its review queue; on videos, only `shown`, `choice`, `kind`, `locked` and the topic fields; on creators, only `shows` and `showsDisplay` (adding, removing and editing podcasts and shows, but never their stored cover). |
 | Editor of a site | Creates, changes and deletes creators and videos of that site, and runs Sync now on its creators. Can't move a record to another site. |
 | Admin | Everything. |
 
@@ -36,11 +37,13 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 **Some fields belong to the sync and the review.** A write with a person on the request, an admin's included, never sets them, on a new record or an existing one, unless server code passes the plugin's `SYNC_CONTEXT` (below):
 
 - **Videos:** `claim`, `hiddenReason`, `ruleKey`, `passedRules`, `source`, `curation`, `channelId`, `unavailable`, `unavailableSince`, `embeddable`, `madeForKids` and, with `topics`, the topic names.
-- **Creators:** `lastSyncedAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince` and `syncNote`, and on each channel `uploads`, `backfillToken`, `backfillDone` and `rssSeen`.
+- **Creators:** `lastSyncedAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince`, `syncNote` and `syncState`, on each channel `uploads`, `backfillToken`, `backfillDone` and `rssSeen`, and on each show `detected` and `coverFrom`. A show's `coverUpload` is set by the sync and by the site's editors and admins only; a curator's value is dropped the same way.
 
 The plugin drops a sent value without an error and keeps what's stored, because the admin sends the whole record back on save. On a new video `unavailable` starts off, so a video a person adds by hand shows only through a person's choice (**Always show**, or **Shown** ticked). The sync, the review and server code that writes with no person on the request set these fields. `doNotFeature` and its note are still for editors and admins to write.
 
 **`SYNC_CONTEXT` marks a write as the sync's own.** When server code passes `context: { [SYNC_CONTEXT]: true }`, the plugin treats the write that way even with a person on the request. The write can set the fields above, and the plugin skips its other checks for a person's write: the site and curator limits, locking an edited video against the sync, keeping the choice and **Shown** in step, and the review claim. It doesn't call `revalidate` for that write either. Access control is unchanged by it. Pass it only from trusted server code, and never build a `context` from request input.
+
+When a person points a show row at a different playlist, the row is no longer the sync's find and its covers are cleared. A show the sync found and a person removed is remembered in `syncState`, so the sync never adds it again. A show's `logoUpload` and `coverUpload` must be images of the creator's own site (400 otherwise).
 
 When a person points a channel row at a different channel, the row's sync state starts over, so the next sync looks the channel up and reads its uploads from the start. A handle edit that resolves to the same channel keeps its state.
 
@@ -56,7 +59,7 @@ Everything not listed here is for an admin and the record's own site's curators 
 
 - **Videos:** `id`, `title`, `youtubeId`, `creator`, `publishedAt`, `shown`, `kind`, `choice`, `description`, `duration`, `thumbnail`, `playlists`, `unavailable`, `embeddable`, `madeForKids`, `createdAt`, `updatedAt`, the topic field and its state (with `topics`), and the site's own fields (its site field, and any it adds by override).
 - **Creators:** `id`, `name`, `slug`, `listed`, `website`, `bio`, `avatar`, `videosDefault`, `showsDisplay`, `shows`, and inside `channels` only `handle`, `title`, `channelId` and `playlists`; `createdAt`, `updatedAt`, and the site's own fields. `videosDefault` ("Which videos") is public because a site's own visibility rules read it and filter on it.
-- **Not public:** on videos `hiddenReason`, `ruleKey`, `locked`, `source`, `channelId`, `curation`, `passedRules`, `unavailableSince`, `claim` and the classifier's topic names; on creators `doNotFeature`, `doNotFeatureNote`, the schedule (`syncDays`, `syncHour`), the sync's dates, `syncNote`, and in each channel `excludeKeywords`, `minMinutes`, the topic settings, `uploads`, `backfillToken`, `backfillDone`, `rssSeen` and `curation`. Those channel fields are the curators' own rules and the sync's state; no page reads them (confirmed by the maintainers, 2026-11-11). A withheld list field reads as an empty list.
+- **Not public:** on videos `hiddenReason`, `ruleKey`, `locked`, `source`, `channelId`, `curation`, `passedRules`, `unavailableSince`, `claim` and the classifier's topic names; on creators `doNotFeature`, `doNotFeatureNote`, the schedule (`syncDays`, `syncHour`), the sync's dates, `syncNote`, `syncState`, in each show `feed` and `coverFrom`, and in each channel `excludeKeywords`, `minMinutes`, the topic settings, `uploads`, `backfillToken`, `backfillDone`, `rssSeen` and `curation`. Those channel fields are the curators' own rules and the sync's state; no page reads them (confirmed by the maintainers, 2026-11-11). A withheld list field reads as an empty list.
 - **Unit ledger:** editors see the day, whether it's stopped, and their own sites' units; the day's total and the digests are for admins. A creator's website takes http and https links only.
 
 ## What each site must add
@@ -137,6 +140,10 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `notify` | none | `playlists.review` and `playlists.sync-problem` notices |
 | `admin` | `{ reviewPath: '/playlists-review' }` | Where the review view lives under the admin route. `false` leaves the view and its nav link out; Sync now and the two routes stay. |
 | `revalidate` | none | Your cache, after a sync or a person's change |
+| `shows.siteDisplay` | none: `own` | `(req) => 'keep' \| 'own' \| 'hide' \| null`, the site's own setting for shows and creators set to follow it. Anything else means `own`; a check that throws hides them. |
+| `shows.media` | none: shows link to YouTube's cover | `{ collection, siteField?, data? }`: an upload collection of the site. Adds `logoUpload`, `coverUpload`, `feed` and `coverFrom` to each show, and the sync stores each cover there once. `siteField` defaults to `scope.field`; `data({ site, creator, show, req })` gives a new record's other fields (default `{ alt: '<show> cover' }`). |
+| `shows.coverHosts` | YouTube's image hosts | Every host a show's reads may reach, lowercase: cover images, each show's `feed` host (a curator types it) and the podcast directory's lookup host (`itunes.apple.com`). A feed on a host that isn't listed is never read. `'*'` allows any public host. |
+| `shows.get` | the plugin's reader | The reader for feeds and covers, for tests. |
 | `overrides` | none | `creators`, `videos`, `usage`: `(collection) => collection` |
 | `collections` | `creators`, `videos`, `playlists-usage` | Slugs |
 
@@ -182,11 +189,13 @@ export default async function Page({ searchParams }) {
 | Server function | Answers | Page |
 |---|---|---|
 | `listCreators(req)` | `{ creators }` | `CreatorListPage` |
-| `getCreator(req, { slug, page? })` | `{ creator, videos, page, pages, total }` | `CreatorPage` |
+| `getCreator(req, { slug, show?, page? })` | `{ creator, show, videos, page, pages, total }`; with `show` (an entry's slug), that podcast's or show's page | `CreatorPage` |
 | `listVideos(req, { page?, perPage?, kind?, topic? })` | `{ videos, page, pages, total, kinds, kind, topic }` | `VideosPage` (and `VideoGrid` on its own) |
 | `getVideo(req, { youtubeId })` | `{ video }` | `VideoPage`, with the click-to-play `Player` |
 | `reviewQueue(req, { page?, site? })` | `{ rows, total, page, pages }`, staff only | `ReviewQueue` from `/client` (the admin view uses it) |
 
+- Each creator in `listCreators` and `getCreator` carries `shows`: its podcasts and shows with an entry of their own that have a video showing or are marked coming soon, each with `slug`, `name`, `kind`, `logo` and `comingSoon`. Each video carries `show`, the podcast or show it's an episode of (`slug`, `name`, `logo`, and `own` when it has its own entry), or `null`. The creator's page leaves out the episodes of shows with their own entry. Videos are counted as a signed-out visitor, so a hidden or waiting video never counts. Add `paths.show(creatorSlug, showSlug)` to link the entries; without it they're listed with no link.
+- **Reading feeds and covers:** only from `shows.coverHosts`, https only on the default port, no user name or password in the link, no redirects, 5 seconds a read, at most 512 KB for a feed or robots.txt and 2 MB for an image, counted as the body arrives. Every address a name resolves to (IPv4, IPv6 and IPv4-mapped) must be public; the check runs inside the connection's own lookup, so the connection goes to a checked address. An image's type is read from its bytes: JPEG, PNG or WebP, never SVG. Each host's robots.txt is read once per sync run before any feed, directory or cover read from it: a 404 or 410 allows, a Disallow refuses, and a 5xx, another 4xx, a redirect, a timeout or a network error refuses that host for the run. Nothing is read unless `enabled` is exactly `true`. A podcast directory page is read through Apple's public lookup.
 - Each answers plain JSON, or `{ error: { code, message } }` with a message a page can show as it is. `isError(result)` tells them apart. Codes: `notFound`, `badInput`, `signIn`, `notStaff`, `generic`.
 - The four public functions read as a signed-out visitor of the request's site, whoever is signed in, through the collections' own read access. A curator sees on the public pages what everyone sees. A hidden video, an unlisted creator and one that doesn't exist all answer `notFound`.
 - The only filters are `kind` (one of your `kinds`), `topic` (a topic's id; only videos on topic pages automatically or by a curator's yes) and the page. Anything else in the input is ignored or refused.

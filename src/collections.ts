@@ -3,13 +3,14 @@ import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChange
 import { generateKeyBetween } from 'payload/shared'
 
 import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
-import { AlreadyDecided, CrossSite } from './errors.js'
+import { AlreadyDecided, CrossSite, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
 import { reviewEndpoint, syncNowEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
-import { channelIdOf, computeShown, isVideoId, youtubeImage } from './rules.js'
+import { channelIdOf, computeShown, isVideoId, playlistIdOf, showCover, youtubeImage } from './rules.js'
+import { validateFeed } from './shows.js'
 import type { ResolvedOptions } from './types.js'
 
 /** Set on the plugin's own writes (the sync, the review claim), so hooks meant for people leave them alone. */
@@ -26,12 +27,19 @@ export function curatorFields(o: ResolvedOptions): string[] {
   return ['shown', 'choice', 'kind', 'locked', ...(t ? [t.field ?? 'species', t.stateField ?? 'speciesState'] : [])]
 }
 
+/** The fields a curator may change on a creator of their site; everything else needs an editor. */
+export const CREATOR_CURATOR_FIELDS = ['shows', 'showsDisplay']
+/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
+export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = {}
+
 /**
  * Fields the public never reads, filters or sorts on: only an admin and the record's own site's curators and editors.
  * Everything else on a creator or a video is public (listed in the README). `videosDefault` is public since 2026-11-11
  * (the site's team): the site's visibility rules read it and filter on it.
  */
-export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
+export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState']
+/** Inside `shows`: the show's feed and where its stored cover came from. Everything else on a show is public. */
+export const INTERNAL_SHOW_FIELDS = ['feed', 'coverFrom']
 /** Inside `channels`: the rules and the sync's state. `handle`, `title`, `channelId` and `playlists` (the site's pages read the old "own filter" names there) are public. */
 export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'uploads', 'backfillToken', 'backfillDone', 'rssSeen', 'curation']
 export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim']
@@ -39,7 +47,7 @@ export const INTERNAL_USAGE_FIELDS = ['units', 'bySite', 'digests']
 
 export function internalPaths(o: ResolvedOptions) {
   const t = topicNames(o)
-  const creators = [...INTERNAL_CREATOR_FIELDS, ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
+  const creators = [...INTERNAL_CREATOR_FIELDS, ...INTERNAL_SHOW_FIELDS.map((f) => `shows.${f}`), ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
   const videos = [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])]
   return {
     creators: { own: creators } as InternalPaths,
@@ -81,6 +89,8 @@ export const topicNames = (o: ResolvedOptions) => ({
 })
 
 const imageOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : youtubeImage(String(value)))
+/** A show's cover link: YouTube's image hosts only, and never an episode's video thumbnail. */
+const coverOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : showCover(String(value)))
 
 // ---------------------------------------------------------------- shared hooks
 
@@ -92,14 +102,36 @@ const norm = (v: unknown): unknown => {
   return v
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(norm(a)) === JSON.stringify(norm(b))
-const SYSTEM_KEYS = new Set(['id', '_id', 'createdAt', 'updatedAt', '_order'])
+/**
+ * The same value, field by field, all the way down. A list's rows are compared whole, so a row can't be changed under
+ * an id it keeps. Nothing, an empty text and an empty list count as the same, and a related record matches its id.
+ */
+function sameDeep(a: unknown, b: unknown): boolean {
+  const flat = (v: unknown): unknown => (v instanceof Date ? v.toISOString() : v === undefined || v === '' || (Array.isArray(v) && !v.length) ? null : v)
+  const [x, y] = [flat(a), flat(b)]
+  if (Array.isArray(x) || Array.isArray(y)) return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => sameDeep(v, y[i]))
+  const [p, q] = [x, y].map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null))
+  if (p && q) return [...new Set([...Object.keys(p), ...Object.keys(q)])].every((k) => (k === 'id' ? String(p[k] ?? '') === String(q[k] ?? '') : sameDeep(p[k], q[k])))
+  if (p || q) return idOf(x) === idOf(y)
+  return x === y
+}
+
+/** Whether two lists have the same rows in the same order, leaving the named fields out of the comparison. */
+function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
+  const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
+  return sameDeep(strip(a), strip(b))
+}
+/** Left out when a curator's change is compared: the record's id and the time Payload stamps on every save. */
+const SYSTEM_KEYS = new Set(['id', '_id', 'updatedAt'])
 
 /**
  * People only write to their own sites: a new record goes on a site the writer edits, and a record's site never
- * changes except by an admin. Writes without a person (the site's own Local API calls, the sync) aren't checked here;
+ * changes except by an admin. Someone who curates the record's site without editing it changes only the fields in
+ * `curatorMay`, and inside the lists named in `rowFields` only those fields of the rows already there.
+ * Writes without a person (the site's own Local API calls, the sync) aren't checked here;
  * access already covers people.
  */
-function siteGuard(o: ResolvedOptions, role: 'edit' | 'curate'): CollectionBeforeChangeHook {
+function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => string[], rowFields: Record<string, string[]> = {}): CollectionBeforeChangeHook {
   return async ({ data, originalDoc, operation, req, context }) => {
     if (!req.user || isSync(context)) return data
     if (await isAdmin(o, req)) return data
@@ -110,17 +142,27 @@ function siteGuard(o: ResolvedOptions, role: 'edit' | 'curate'): CollectionBefor
       return data
     }
     if (field && field in data && !same(data[field], originalDoc?.[field])) throw new Forbidden(req.t)
-    if (role === 'curate' && !holds(o, editSites, field ? originalDoc?.[field] : null)) {
-      // A curator, not an editor of this site: only the review fields may change.
-      const allowed = new Set(curatorFields(o))
-      for (const [k, v] of Object.entries(data)) if (!allowed.has(k) && !SYSTEM_KEYS.has(k) && k !== field && !same(v, originalDoc?.[k])) throw new Forbidden(req.t)
+    if (!holds(o, editSites, field ? originalDoc?.[field] : null)) {
+      // A curator, not an editor of this site: only the curators' own fields may change.
+      const allowed = new Set(curatorMay(o))
+      for (const [k, v] of Object.entries(data)) {
+        if (allowed.has(k) || SYSTEM_KEYS.has(k) || k === field) continue
+        const inRows = rowFields[k]
+        if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
+        throw new Forbidden(req.t)
+      }
     }
     return data
   }
 }
 
 /** On a creator, and on each of its channels: the sync's own state. */
-const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
+const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState']
+/** On each of a creator's shows: what only the sync writes, and what only the sync and the site's editors write. */
+const SYNC_SHOW_FIELDS = ['detected', 'coverFrom']
+const EDITOR_SHOW_FIELDS = ['coverUpload']
+/** How many removed shows a creator remembers, newest kept. */
+const REMOVED_SHOWS_MAX = 200
 const SYNC_CHANNEL_FIELDS = ['uploads', 'backfillToken', 'backfillDone', 'rssSeen']
 /** On a video: what the sync and the review write, and what the plugin works out. The topic names are added with topics. */
 const SYNC_VIDEO_FIELDS = ['claim', 'hiddenReason', 'ruleKey', 'passedRules', 'source', 'channelId', 'curation', 'embeddable', 'madeForKids', 'unavailable', 'unavailableSince']
@@ -169,6 +211,61 @@ const videoSyncState =
     keepStored(data, originalDoc, [...SYNC_VIDEO_FIELDS, ...(o.topics ? [topicNames(o).names] : [])])
     // The field's default, which applies to every new video.
     if (operation === 'create') data.unavailable = false
+    return data
+  }
+
+type Row = Record<string, unknown>
+const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => Boolean(r) && typeof r === 'object') : [])
+
+/**
+ * A creator's podcasts and shows, on every write:
+ * - a pasted playlist link is stored as its ID;
+ * - a person's write never sets what the sync owns on a show (`detected`, `coverFrom`), and only an editor or an admin
+ *   sets the stored cover (`coverUpload`); anyone else's value is dropped and the row keeps what it had;
+ * - a row pointed at a different playlist starts over: it's no longer the sync's find, and its covers are cleared;
+ * - a show the sync found and a person removed is remembered, so the next sync doesn't add it again;
+ * - a logo or cover must be an image of the creator's own site.
+ */
+const showsState =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  async ({ data, originalDoc, req, context }) => {
+    if (!Array.isArray(data.shows)) return data
+    const rows = rowsOf(data.shows)
+    for (const row of rows) if (typeof row.playlist === 'string') row.playlist = playlistIdOf(row.playlist)
+    if (isSync(context)) return data
+    const stored = rowsOf(originalDoc?.shows)
+    const field = o.scope.field
+    const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
+    if (req.user) {
+      const editor = (await isAdmin(o, req)) || holds(o, await editSites(o, req), site)
+      for (const row of rows) {
+        const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
+        if (prev && prev.playlist !== row.playlist) {
+          for (const f of [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS, 'logo']) delete row[f]
+          continue
+        }
+        keepStored(row, prev, editor ? SYNC_SHOW_FIELDS : [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS])
+      }
+      const kept = new Set(rows.map((r) => r.playlist))
+      const removed = stored.filter((r) => r.detected === true && typeof r.playlist === 'string' && !kept.has(r.playlist)).map((r) => r.playlist as string)
+      if (removed.length) {
+        const state = (originalDoc?.syncState && typeof originalDoc.syncState === 'object' ? originalDoc.syncState : {}) as { removedShows?: unknown }
+        const before = Array.isArray(state.removedShows) ? state.removedShows.filter((p): p is string => typeof p === 'string') : []
+        data.syncState = { ...state, removedShows: [...new Set([...before, ...removed])].slice(-REMOVED_SHOWS_MAX) }
+      }
+    }
+    const media = o.showsMedia
+    if (!media) return data
+    for (const row of rows) {
+      const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
+      for (const f of ['logoUpload', 'coverUpload']) {
+        const id = idOf(row[f])
+        if (id === null || id === idOf(prev?.[f])) continue
+        const image = (await req.payload.findByID({ collection: media.collection as never, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as Row | null
+        const type = image?.mimeType
+        if (!image || typeof type !== 'string' || !type.startsWith('image/') || (field && media.siteField && idOf(image[media.siteField]) !== idOf(site))) throw new OtherSiteImage()
+      }
+    }
     return data
   }
 
@@ -340,11 +437,46 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     { name: 'backfillDone', type: 'checkbox', admin: { hidden: true } },
     { name: 'rssSeen', type: 'text', admin: { hidden: true } },
   ]
+  const media = o.showsMedia
+  // An image of the creator's own site. The same rule is checked again on every save (`showsState`).
+  const ownImages = ({ data }: { data?: Record<string, unknown> }): Where => {
+    const site = o.scope.field ? idOf(data?.[o.scope.field]) : null
+    return { and: [{ mimeType: { contains: 'image/' } }, ...(media?.siteField && site !== null ? [{ [media.siteField]: { equals: site } }] : [])] }
+  }
+  const showMediaFields: Field[] = media
+    ? [
+        {
+          name: 'logoUpload',
+          label: 'Your own logo',
+          type: 'upload',
+          relationTo: media.collection,
+          filterOptions: ownImages as never,
+          admin: { description: 'Optional. A square image works best. Shown in place of YouTube’s cover; the sync never changes it.' },
+        },
+        {
+          name: 'coverUpload',
+          label: 'Stored cover',
+          type: 'upload',
+          relationTo: media.collection,
+          filterOptions: ownImages as never,
+          admin: { readOnly: true, description: 'The show’s cover, saved here by the sync so it keeps working. Your own logo wins.' },
+        },
+        {
+          name: 'feed',
+          label: 'Show feed',
+          type: 'text',
+          validate: validateFeed,
+          admin: { description: 'Optional. The show’s RSS feed (https) or its Apple Podcasts page. At the next daily sync its artwork takes the place of YouTube’s cover. Your own logo still wins.' },
+        },
+        { name: 'coverFrom', type: 'text', admin: { hidden: true, readOnly: true } },
+      ]
+    : []
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
     admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'listed', 'videosDefault', 'lastSyncedAt'] },
-    access: { read: readCreators(o), create: createAccess(o), update: editAccess(o), delete: editAccess(o) },
+    // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
+    access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
     orderable: true,
     defaultSort: '_order',
     fields: [
@@ -394,12 +526,12 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         name: 'shows',
         label: 'Podcasts and shows',
         type: 'array',
-        admin: { initCollapsed: true },
+        admin: { initCollapsed: true, description: 'Found by the sync when YouTube marks a playlist as a podcast, or added here: paste the playlist’s link or ID and save, and the next sync finds its episodes.' },
         fields: [
           {
             type: 'row',
             fields: [
-              { name: 'playlist', type: 'text', required: true, admin: { width: '40%' } },
+              { name: 'playlist', type: 'text', required: true, admin: { width: '40%', description: 'Playlist link or ID.' } },
               { name: 'name', type: 'text', maxLength: 60, admin: { width: '35%' } },
               { name: 'kind', type: 'select', defaultValue: 'podcast', options: [{ label: 'Podcast', value: 'podcast' }, { label: 'Show', value: 'show' }], admin: { width: '25%' } },
             ],
@@ -420,10 +552,12 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
                 ],
                 admin: { width: '50%' },
               },
-              { name: 'logo', type: 'text', hooks: { beforeChange: [imageOnly] }, admin: { width: '35%', readOnly: true } },
+              { name: 'logo', type: 'text', hooks: { beforeChange: [coverOnly] }, admin: { width: '35%', readOnly: true, description: 'The cover from YouTube, updated by the sync.' } },
               { name: 'detected', label: 'Found by the sync', type: 'checkbox', admin: { width: '15%', readOnly: true } },
             ],
           },
+          ...showMediaFields,
+          { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet: it’s listed and marked Coming soon. The mark drops by itself once a video shows.' } },
         ],
       },
       { name: 'channels', type: 'array', minRows: 1, fields: channelFields },
@@ -441,13 +575,15 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
       { name: 'lastFullSyncAt', type: 'date', admin: { hidden: true } },
       { name: 'syncingSince', type: 'date', admin: { hidden: true } },
       { name: 'syncNote', type: 'textarea', admin: { position: 'sidebar', readOnly: true } },
+      // The sync's own notes between runs: when it last looked for shows and covers, and the shows a person removed.
+      { name: 'syncState', type: 'json', admin: { hidden: true } },
       // The admin's Sync now button: a UI field, so it stores nothing.
       { name: 'syncNow', type: 'ui', admin: { position: 'sidebar', components: { Field: `${PACKAGE}/rsc#SyncNowField` } } },
     ],
     endpoints: [syncNowEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, 'edit'), channelIdsFromLinks, creatorSyncState, placeAlphabetically(o)],
+      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, showsState(o), placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -670,7 +806,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, 'curate'), sameSiteCreator(o), videoSyncState(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],
@@ -716,7 +852,7 @@ function withGuards(c: CollectionConfig, read: unknown, own: string[], nested: R
 
 export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])] }, queryGuard(o, internalPaths(o).creators))
+  return withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
 }
 
 export function videosCollection(o: ResolvedOptions): CollectionConfig {

@@ -19,7 +19,7 @@ export type FakeChannel = { id: string; handle: string; title: string; uploads: 
 export function fakeYoutube() {
   const channels = new Map<string, FakeChannel>()
   const videos = new Map<string, FakeVideo>()
-  const playlists = new Map<string, { title: string; ids: string[] }>()
+  const playlists = new Map<string, { title: string; ids: string[]; channel?: string; podcast?: boolean; cover?: string }>()
   const calls: { kind: string; url: string }[] = []
   const feedState = { broken: false, status: 200 }
   /** Errors to answer the next API calls with, in order. */
@@ -69,6 +69,10 @@ export function fakeYoutube() {
       const page = ids.slice(start, start + 50)
       return json(200, { items: page.map((videoId) => ({ contentDetails: { videoId } })), ...(start + 50 < ids.length ? { nextPageToken: String(start + 50) } : {}) })
     }
+    if (kind === 'playlists' && url.searchParams.get('channelId')) {
+      const mine = [...playlists.entries()].filter(([, p]) => p.channel === url.searchParams.get('channelId'))
+      return json(200, { items: mine.map(([id, p]) => ({ id, snippet: { title: p.title, thumbnails: p.cover ? { high: { url: p.cover, width: 480, height: 480 } } : {} }, status: { podcastStatus: p.podcast ? 'enabled' : 'disabled' } })) })
+    }
     if (kind === 'playlists') {
       const p = playlists.get(url.searchParams.get('id')!)
       return json(200, { items: p ? [{ snippet: { title: p.title } }] : [] })
@@ -111,9 +115,10 @@ export function fakeYoutube() {
       return v
     },
     video: (id: string) => videos.get(id),
-    playlist(id: string, title: string, ids: string[]) {
-      playlists.set(id, { title, ids })
+    playlist(id: string, title: string, ids: string[], more: { channel?: string; podcast?: boolean; cover?: string } = {}) {
+      playlists.set(id, { title, ids, ...more })
     },
+    dropPlaylist: (id: string) => playlists.delete(id),
   }
 }
 export type FakeYoutube = ReturnType<typeof fakeYoutube>

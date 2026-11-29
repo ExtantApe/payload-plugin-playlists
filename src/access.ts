@@ -1,5 +1,6 @@
 import { Forbidden, type Access, type CollectionBeforeOperationHook, type FieldAccess, type PayloadRequest, type Where } from 'payload'
 
+import { hiddenPlaylists, hiddenShowsWhere } from './shows.js'
 import type { ResolvedOptions, SiteId } from './types.js'
 
 /**
@@ -120,10 +121,26 @@ export function readCreators(o: ResolvedOptions): Access {
   }
 }
 
+/**
+ * The episodes of the site's hidden podcasts and shows are left out of what the public reads, except a video a curator
+ * set to Always show. One read of the site's creators per request. If it can't be made, nothing is public.
+ */
+async function publicVideos(o: ResolvedOptions, req: PayloadRequest): Promise<Where | false> {
+  const site = o.scope.field ? await siteOf(o, req) : null
+  if (o.scope.field && site === null) return false
+  let hidden: string[]
+  try {
+    hidden = await once(req, 'hiddenShows', () => hiddenPlaylists(o, req, site))
+  } catch {
+    return false
+  }
+  return publicPart(o, req, [...publicVideoWhere(o), ...hiddenShowsWhere(hidden)], true)
+}
+
 export function readVideos(o: ResolvedOptions): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return anyOf([await publicPart(o, req, publicVideoWhere(o), true), onSites(o, await curateSites(o, req))])
+    return anyOf([await publicVideos(o, req), onSites(o, await curateSites(o, req))])
   }
 }
 

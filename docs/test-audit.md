@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 2026-11-29: podcasts and shows
+
+- **Promises:** the order of display settings; an old own-filter rule reads as `own`; a hidden show's episodes reach no public read but stay in review, and a curator's Always show still shows one; the badge names the show; entries are listed only with a video a visitor can see or a coming-soon mark, which drops once a video shows; public answers are the same whoever is signed in; sites stay separate; a curator changes only shows and their display, never the stored cover or the sync's fields; another site's curator, a visitor and a person with no role change nothing; images come from the creator's own site; `feed`, `coverFrom` and `syncState` aren't public or filterable; detection adds podcasts once a day, keeps a person's row and never re-adds a removed one; a video thumbnail is never a cover; covers are stored once, a person's logo wins, a feed's artwork replaces YouTube's, a failed feed keeps the stored cover; nothing is read without `enabled`; bad `shows` options stop startup.
+- **Added** (`test/shows.test.ts`, 24 tests) for all of the above on the real harness, and (`test/safeFetch.test.ts`) for the reader on its own: public addresses, link rules, the connection's lookup, redirects, size caps by header and as the body arrives, types, time limits, a throwing transport, image types by bytes, feed artwork and the directory lookup.
+- **Added** for the reads: hosts outside `shows.coverHosts` never read for a feed or directory page; robots.txt groups, longest match, ties, `*` and `$`, a long rule on a long path; 404, 410 and an empty file allow; a Disallow, 5xx, 403, redirect, timeout, private address and oversized file refuse the host for the run; the same through the sync for a cover. A curator's changed `createdAt` or `_order` is refused.
+- **Seen to fail:** with hidden shows left out of the read rule, 3 tests failed; with a curator's `coverUpload` kept, 1 failed; with `createdAt` and `_order` left out of a curator's comparison, 1 failed. All were put back.
+- **Skipped as overkill:** the page components' new markup beyond the existing jsdom tests (the badge and entry are plain links and badges); every combination of the four display values, which the unit test of `displayOf` covers.
+- **Not tested:** a real YouTube playlist list or podcast flag, a real feed or directory lookup, a real upload adapter or image resizing, the SQL adapters, the admin in a browser.
+
 ## 2026-11-28: a test database that fails to start
 
 - **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.
