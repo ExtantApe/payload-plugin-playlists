@@ -27,7 +27,7 @@ export function curatorFields(o: ResolvedOptions): string[] {
 }
 
 /** The fields a curator may change on a creator of their site; everything else needs an editor. */
-export const CREATOR_CURATOR_FIELDS = ['comingSoon']
+export const CREATOR_CURATOR_FIELDS = ['shortName', 'comingSoon']
 /** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
 export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['comingSoon'] }
 
@@ -116,7 +116,11 @@ function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
   const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
   return sameDeep(strip(a), strip(b))
 }
-const SYSTEM_KEYS = new Set(['id', '_id', 'createdAt', 'updatedAt', '_order'])
+/**
+ * Keys Payload sets on every write, left out of a curator's comparison. `createdAt` and `_order` aren't among them:
+ * a curator who sends either must send the stored value, so a record's age and its place in the list stay with editors.
+ */
+const PAYLOAD_SET_KEYS = new Set(['id', '_id', 'updatedAt'])
 
 /**
  * People only write to their own sites: a new record goes on a site the writer edits, and a record's site never
@@ -140,7 +144,7 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
       // A curator, not an editor of this site: only the curators' own fields may change.
       const allowed = new Set(curatorMay(o))
       for (const [k, v] of Object.entries(data)) {
-        if (allowed.has(k) || SYSTEM_KEYS.has(k) || k === field) continue
+        if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
         const inRows = rowFields[k]
         if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
         throw new Forbidden(req.t)
@@ -414,7 +418,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         label: 'Coming soon',
         type: 'checkbox',
         defaultValue: false,
-        admin: { description: 'Lists this creator before any of their videos are showing, marked Coming soon. The mark drops by itself once a video shows.' },
+        admin: { description: 'Lists this creator before any of their videos are showing, marked Coming soon. Once a video of theirs shows, public answers leave the mark off; the box stays as set until someone clears it.' },
       },
       { name: 'doNotFeatureNote', label: 'Why, and when they asked', type: 'textarea', admin: { condition: (_, s) => Boolean(s?.doNotFeature) } },
       {

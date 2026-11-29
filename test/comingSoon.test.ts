@@ -1,6 +1,7 @@
 import { createLocalReq, type CollectionConfig, type Config, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS } from '../src/index.js'
 import { checkOptions } from '../src/plugin.js'
 import { getCreator, listCreators } from '../src/server/index.js'
 import { as, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
@@ -105,7 +106,7 @@ describe('the creator list', () => {
     for (const p of [member, curator, staff, admin, staffB]) expect(await listCreators(await reqOf(p, 'A'))).toEqual(seen)
   })
 
-  it('the mark drops by itself once a video shows, and comes back when the video is hidden again', async () => {
+  it('public answers hide the mark once a video shows, the stored value stays, and the mark comes back when the video is hidden again', async () => {
     await mkCreator('drops', { comingSoon: true })
     expect((await listed()).drops).toBe(true)
     const video = await mkVideo('dropsVideo', 'drops', { choice: 'hide' })
@@ -158,6 +159,8 @@ describe('who sets the mark', () => {
     }
     await payload.update({ collection: 'creators', id, data: { comingSoon: true } as never, ...as(curator) })
     expect((await stored(id)).comingSoon).toBe(true)
+    expect(CREATOR_CURATOR_FIELDS).toEqual(['shortName', 'comingSoon'])
+    expect(CREATOR_CURATOR_ROW_FIELDS).toEqual({ shows: ['comingSoon'] })
   })
 
   it('a curator or editor of another site, a member and a signed-out visitor are refused, and nothing changes', async () => {

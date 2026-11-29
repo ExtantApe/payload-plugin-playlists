@@ -17,7 +17,7 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 - One review digest a day per site when videos wait (nothing for an empty queue), and one at once past 25 waiting, through your `notify`. Each goes at most once a day, and the daily one is skipped on a day the "at once" one already went. A send that fails is tried again on the next run.
 - A review queue in the admin (`/admin/playlists-review`) for curators: every waiting video with "Always show" and "Always hide" buttons named with its title, a player to watch it in place, and a live region that says what was saved or refused. The admin nav shows how many wait.
 - A "Sync now" button on each creator, for the site's editors. It reads the creator in full and re-checks its videos, through the same unit ledger, daily cap and run lock, so two clicks run one sync and the second gets "syncing already". A creator rests 10 minutes after any sync before the button works again, and a site can be given its own share of the day's units.
-- The creator list leaves out a creator with no video showing. A curator can mark an empty creator Coming soon to list them early, and the mark drops by itself once one of their videos shows. `listing.hideEmpty: false` lists every listed creator.
+- The creator list leaves out a creator with no video showing. A curator can mark an empty creator Coming soon to list them early, Once one of their videos shows, the mark is hidden from public answers, and the stored value stays as set until someone clears it. `listing.hideEmpty: false` lists every listed creator.
 - Server functions and page components for the public pages: the creator list, a creator's page, the video grid, and a video's page with the player. The site mounts them in its own routes.
 - The `Player` component shows the thumbnail and a real button named "Play: <title>". YouTube's player (youtube-nocookie.com) loads only after the click, and focus moves to it. A video YouTube won't let be embedded gets a "Watch on YouTube" link instead.
 
@@ -28,7 +28,7 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 | Who | What |
 |---|---|
 | Signed-out visitor, or signed in with no role | Videos that are shown, not gone, from a listed creator who hasn't asked not to be featured, and either a curator's "Always show" or a `rules` creator, on the visitor's site. Listed creators. With scope and no site, nothing. |
-| Curator of a site | Every creator and video of that site, and its review queue. Changes only `shown`, `choice`, `kind`, `locked` and the topic fields on a video. On a creator, changes only `comingSoon`, and `comingSoon` on the podcast and show rows already there. Can't add or delete either. |
+| Curator of a site | Every creator and video of that site, and its review queue. Changes only `shown`, `choice`, `kind`, `locked` and the topic fields on a video. On a creator, changes only `comingSoon`, and `comingSoon` on the podcast and show rows already there. Can't add or delete either, or change either's `createdAt` or place in the list (`_order`), so can't reorder creators. |
 | Editor of a site | Creates, changes and deletes creators and videos of that site, and runs Sync now on its creators. Can't move a record to another site. |
 | Admin | Everything. |
 
