@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-11-29: tabs merged with coming soon
+
+- **Changed:** `test/shortNames.test.ts` now expects an empty creator to be marked Coming soon in the list, since a creator with no video showing is listed only with the mark. `test/client/pages.test.tsx`'s byline test passes the grid's `tabs` and `featured` keys, which `VideosPage` now reads. Neither change loosens what the tests check.
+- **Kept:** every test from both sides, and the made-up Payload in `test/transactions.test.ts` answers both `count` and `findDistinct`. The full suite: 460 passed, 2 skipped without the parity snapshot.
+- **Not tested:** a real Payload admin, a browser, a screen reader, GraphQL, the SQL adapters.
+
 ## 2026-11-29: tabs, Featured and suggested kinds
 
 - **Promises:** the first tab shows only the Featured kinds when some are named, and otherwise everything but the own-tab kinds; an own-tab kind shows in its own tab and no other; a suggested kind is hidden by the sync, waits in the review queue under any creator, and shows only in its own tab after a curator's yes; counts are what a visitor would see, per site and per topic; the grid is the same for every role; a bad option stops startup; with nothing set, nothing changes.
