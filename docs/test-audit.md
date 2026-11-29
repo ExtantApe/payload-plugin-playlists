@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-11-29: short creator names
+
+- **Promises:** `shortName` takes text of at most 40 characters, trimmed, with a blank stored as none; a site's curators, editors and admins set it; a curator changes no other creator field and can't add or delete a creator; another site's staff, a member and a signed-out visitor are refused; an override can't open it; the public reads it and filters on it for listed creators of their own site only; the four public server functions answer it, the same for staff as for a visitor; cards and bylines show the short name with the full name as hover text and as the accessible name.
+- **Added** (`test/shortNames.test.ts`, 13 tests): the two helpers; 40 and 41 characters over REST and the Local API, for a person and for server code, on update and create; trimming and blanks; a value that isn't text (an object with a `$` key, a list, an object); each of the three roles setting it; a curator sending the whole record back as the admin does; 14 other creator fields each refused for a curator, alone and beside a short name, with the stored record compared before and after; a curator's create and delete; five refusals (another site's curator and editor, a member, a visitor, a visitor with no site) over REST and the Local API, and a bulk update; an override returning `true` for update; public reads and filters, with an unlisted creator's and another site's short names answering nothing; the server functions for a visitor, a member, a curator, an editor, an admin and another site's editor; a stored value that got past the field.
+- **Added** (`test/client/pages.test.tsx`, 4 tests): a card and both bylines with a short name (seen text, `title`, accessible name, the 44 pixel target), the creator page's heading, and plain text when there is no short name, a blank one or one equal to the name.
+- **Changed:** `test/pages.test.ts` expects `shortName` among a creator card's keys.
+- **Seen to fail:** four one-line changes to `src/collections.ts`, each put back afterward. A curator allowed any field failed the 14 fields test. No `maxLength` failed the 41 characters test. No trim hook failed the trimming test. `shortName` added to the internal fields failed the three public read tests.
+- **Skipped, with why:** the exact `true` rule for the update check, because `creators` now uses the same `curateAccess` that `videos` does and `test/security.test.ts` covers it there; the sync leaving a short name alone, because the sync's creator update names its fields and this isn't one; `scripts/mutate.py` has no new entries.
+- **Not tested:** the field in a real admin, a screen reader, a browser, GraphQL.
+
 ## 2026-11-28: a test database that fails to start
 
 - **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.
