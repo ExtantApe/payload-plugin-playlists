@@ -70,16 +70,19 @@ export function ruleKeyOf(parts: unknown[]): string {
     .slice(0, 16)
 }
 
-export type ShownInput = { choice?: string | null; passedRules?: boolean | null; curation?: string | null; source?: string | null; unavailable?: boolean | null }
+export type ShownInput = { choice?: string | null; passedRules?: boolean | null; curation?: string | null; source?: string | null; unavailable?: boolean | null; ruleShown?: boolean | null }
 
 /**
  * Whether a video is shown. A curator's choice wins over everything. Otherwise it shows only when its curation is
  * exactly `rules`, it passed the rules and the classifier, and its details came from the API (an RSS-only video can't
- * be checked against the rules). Anything missing or unknown is a no. Gone videos never show.
+ * be checked against the rules). A title rule the sync applied (`ruleShown`) shows it under any curation. Anything
+ * missing or unknown is a no. Gone videos never show.
  */
 export function computeShown(v: ShownInput): boolean {
   if (v.unavailable === true) return false
   if (v.choice === 'show') return true
   if (v.choice === 'hide') return false
-  return v.curation === 'rules' && v.passedRules === true && v.source === 'api'
+  if (v.passedRules !== true || v.source !== 'api') return false
+  // A title rule the sync applied shows a video that passed the rules under a picked creator.
+  return v.curation === 'rules' || v.ruleShown === true
 }

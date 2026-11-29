@@ -3,13 +3,14 @@ import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChange
 import { generateKeyBetween } from 'payload/shared'
 
 import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
-import { AlreadyDecided, CrossSite } from './errors.js'
+import { AlreadyDecided, CrossSite, NotLiftable } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
-import { reviewEndpoint, syncNowEndpoint } from './endpoints.js'
+import { reviewEndpoint, showMatchesEndpoint, syncNowEndpoint, titleMatchesEndpoint, titleRulesEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
 import { channelIdOf, computeShown, isVideoId, youtubeImage } from './rules.js'
+import { cleanPattern, patternKey, patternProblem } from './titlePattern.js'
 import type { ResolvedOptions } from './types.js'
 
 /** Set on the plugin's own writes (the sync, the review claim), so hooks meant for people leave them alone. */
@@ -31,10 +32,10 @@ export function curatorFields(o: ResolvedOptions): string[] {
  * Everything else on a creator or a video is public (listed in the README). `videosDefault` is public since 2026-11-11
  * (the site's team): the site's visibility rules read it and filter on it.
  */
-export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
+export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'titleRules']
 /** Inside `channels`: the rules and the sync's state. `handle`, `title`, `channelId` and `playlists` (the site's pages read the old "own filter" names there) are public. */
 export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'uploads', 'backfillToken', 'backfillDone', 'rssSeen', 'curation']
-export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim']
+export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim', 'ruleShown', 'shownByRule']
 export const INTERNAL_USAGE_FIELDS = ['units', 'bySite', 'digests']
 
 export function internalPaths(o: ResolvedOptions) {
@@ -123,7 +124,7 @@ function siteGuard(o: ResolvedOptions, role: 'edit' | 'curate'): CollectionBefor
 const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
 const SYNC_CHANNEL_FIELDS = ['uploads', 'backfillToken', 'backfillDone', 'rssSeen']
 /** On a video: what the sync and the review write, and what the plugin works out. The topic names are added with topics. */
-const SYNC_VIDEO_FIELDS = ['claim', 'hiddenReason', 'ruleKey', 'passedRules', 'source', 'channelId', 'curation', 'embeddable', 'madeForKids', 'unavailable', 'unavailableSince']
+const SYNC_VIDEO_FIELDS = ['claim', 'hiddenReason', 'ruleKey', 'passedRules', 'source', 'channelId', 'curation', 'embeddable', 'madeForKids', 'unavailable', 'unavailableSince', 'ruleShown', 'shownByRule']
 
 /** Sets each field back to what's stored. With nothing stored, as on a new record, the sent value is dropped. */
 function keepStored(data: Record<string, unknown>, stored: Record<string, unknown> | undefined, fields: string[]) {
@@ -169,6 +170,80 @@ const videoSyncState =
     keepStored(data, originalDoc, [...SYNC_VIDEO_FIELDS, ...(o.topics ? [topicNames(o).names] : [])])
     // The field's default, which applies to every new video.
     if (operation === 'create') data.unavailable = false
+    return data
+  }
+
+/** At most this many title rules on one creator. */
+export const MAX_TITLE_RULES = 50
+
+/**
+ * Title rules carry who added them and when, from the request: a row that was already stored keeps its stored values,
+ * and a new row or a row with an unknown ID is stamped as new (the shape check refuses two rows with one ID first, and
+ * a second one would be stamped as new here too). Patterns are stored
+ * cleaned, and a pattern already on the creator isn't added twice (the first row wins). The sync's writes pass.
+ */
+const stampTitleRules: CollectionBeforeChangeHook = ({ data, originalDoc, req, context }) => {
+  if (!Array.isArray(data.titleRules) || isSync(context)) return data
+  const stored = (originalDoc?.titleRules ?? []) as Record<string, unknown>[]
+  const ids = new Set<string>()
+  const patterns = new Set<string>()
+  const who = req.user ? idOf(req.user) : null
+  const at = new Date().toISOString()
+  const rows: Record<string, unknown>[] = []
+  for (const row of data.titleRules as Record<string, unknown>[]) {
+    if (!row || typeof row !== 'object') continue
+    const pattern = typeof row.pattern === 'string' ? cleanPattern(row.pattern) : row.pattern
+    const key = typeof pattern === 'string' ? patternKey(pattern) : ''
+    if (key && patterns.has(key)) continue
+    if (key) patterns.add(key)
+    const id = typeof row.id === 'string' && row.id ? row.id : null
+    const prev = id && !ids.has(id) ? stored.find((r) => r.id === id) : undefined
+    if (id) ids.add(id)
+    if (prev) rows.push({ ...row, pattern, addedAt: prev.addedAt ?? null, addedBy: prev.addedBy ?? null })
+    else {
+      const { id: _new, ...rest } = row
+      rows.push({ ...rest, pattern, addedAt: at, addedBy: who })
+    }
+  }
+  data.titleRules = rows
+  return data
+}
+
+/** Set by `showMatches` only, on a request it makes itself: the creator, its site and the pattern a curator used. */
+export const TITLE_MATCH = 'playlistsTitleMatch'
+export type TitleMatchContext = { creator: string; site: unknown; pattern: string; rule: string | null; at: string; match: (title: string | null | undefined) => boolean }
+
+/**
+ * Why a title pattern may not show this video, or null when it may. A pattern lifts only a hide that came from the
+ * video's kind or from a picked creator's default: never a channel rule, a person's choice (Always show or Always
+ * hide), a person's edit, a gone video or one only the feed has seen.
+ */
+export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: Pick<TitleMatchContext, 'creator' | 'site' | 'match'>): string | null {
+  if (idOf(v.creator) !== m.creator || (o.scope.field && idOf(v[o.scope.field]) !== idOf(m.site))) return 'Not a video of this creator.'
+  if (v.unavailable === true) return 'Gone from YouTube.'
+  if (v.choice === 'show' || v.choice === 'hide') return 'A person already decided on it.'
+  if (v.locked === true) return 'A person changed it, so it’s theirs to show.'
+  if (v.shown === true) return 'Already shown.'
+  if (typeof v.hiddenReason === 'string' && v.hiddenReason.startsWith('Rule')) return 'A channel rule hides it.'
+  if (v.source !== 'api') return 'Not checked by the channel rules yet.'
+  if (!m.match(v.title as string | null)) return 'Its title no longer matches.'
+  return null
+}
+
+/**
+ * A show from a title pattern is checked again here, inside the write's own transaction, against the video as it is
+ * stored at that moment; a video that can't be lifted any more is refused with a 409 and left alone. The pattern is
+ * recorded in `shownByRule`. Only `showMatches` sets the context this reads.
+ */
+const titleMatchGuard =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  ({ data, originalDoc, operation, context }) => {
+    const m = (context as Record<string, unknown> | undefined)?.[TITLE_MATCH] as TitleMatchContext | undefined
+    if (!m) return data
+    if (operation !== 'update' || !originalDoc) throw new NotLiftable('Not a video of this creator.')
+    const problem = liftProblem(o, originalDoc, m)
+    if (problem) throw new NotLiftable(problem)
+    data.shownByRule = { pattern: m.pattern, rule: m.rule, at: m.at }
     return data
   }
 
@@ -428,6 +503,24 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
       },
       { name: 'channels', type: 'array', minRows: 1, fields: channelFields },
       {
+        name: 'titleRules',
+        label: 'Title rules',
+        type: 'array',
+        maxRows: MAX_TITLE_RULES,
+        admin: { description: 'The sync shows a new video whose title matches a rule that is on, when only its kind or this creator’s picked default hid it. A * stands for any text.' },
+        fields: [
+          {
+            type: 'row',
+            fields: [
+              { name: 'pattern', type: 'text', required: true, validate: (v: unknown) => patternProblem(v) ?? true, admin: { width: '50%' } },
+              { name: 'enabled', label: 'On', type: 'checkbox', defaultValue: true, admin: { width: '10%' } },
+              { name: 'addedAt', type: 'date', admin: { width: '20%', readOnly: true } },
+              { name: 'addedBy', type: 'text', admin: { width: '20%', readOnly: true, description: 'The ID of the person who added it.' } },
+            ],
+          },
+        ],
+      },
+      {
         type: 'collapsible',
         label: 'When to check for new videos',
         admin: { position: 'sidebar', initCollapsed: true },
@@ -444,10 +537,10 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
       // The admin's Sync now button: a UI field, so it stores nothing.
       { name: 'syncNow', type: 'ui', admin: { position: 'sidebar', components: { Field: `${PACKAGE}/rsc#SyncNowField` } } },
     ],
-    endpoints: [syncNowEndpoint],
+    endpoints: [syncNowEndpoint, titleMatchesEndpoint, showMatchesEndpoint, titleRulesEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, 'edit'), channelIdsFromLinks, creatorSyncState, placeAlphabetically(o)],
+      beforeChange: [siteGuard(o, 'edit'), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -667,10 +760,22 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
       { name: 'passedRules', type: 'checkbox', admin: { hidden: true } },
       { name: 'unavailableSince', type: 'date', admin: { hidden: true } },
       { name: 'claim', type: 'text', admin: { hidden: true } },
+      { name: 'ruleShown', label: 'Shown by a title rule', type: 'checkbox', defaultValue: false, admin: { position: 'sidebar', readOnly: true } },
+      {
+        name: 'shownByRule',
+        label: 'Title pattern that showed it',
+        type: 'group',
+        admin: { position: 'sidebar', readOnly: true },
+        fields: [
+          { name: 'pattern', type: 'text', admin: { readOnly: true } },
+          { name: 'rule', type: 'text', admin: { readOnly: true, description: 'The saved rule’s row ID, when a saved rule showed it.' } },
+          { name: 'at', type: 'date', admin: { readOnly: true } },
+        ],
+      },
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, 'curate'), sameSiteCreator(o), videoSyncState(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, 'curate'), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],

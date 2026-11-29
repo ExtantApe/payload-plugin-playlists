@@ -1,0 +1,358 @@
+import type { Payload, PayloadRequest } from 'payload'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { checkOptions, cleanPattern, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
+import { fakeYoutube } from './fakeYoutube.js'
+import { as, channelId, person, scope, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
+
+// Title patterns and title rules: the pattern limits, the preview, showing matches, saving rules, and the sync applying
+// them. Made-up people, creators and videos on made-up sites A and B.
+type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+let h: Harness
+let payload: Payload
+let curator: Person, curator2: Person, staff: Person, member: Person, curatorB: Person, admin: Person
+const tokens: Record<string, string> = {}
+const yt = fakeYoutube()
+const classify: ClassifyHook = async (videos) => new Map(videos.map((v) => [v.key, /vlog/i.test(v.title) ? { kind: 'vlog' } : /off topic/i.test(v.title) ? { kind: 'care', relevant: false } : { kind: 'care' }]))
+const reqOf = (p: Person) => ({ user: p, payload, context: {} }) as unknown as PayloadRequest
+let n = 0
+
+async function creator(data: Doc = {}) {
+  return String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: `Made-up creator ${++n}`, videosDefault: 'picked', channels: [{ handle: `@made${n}` }], ...data } as never })).id)
+}
+async function video(creatorId: string, title: string, data: Doc = {}) {
+  const key = `v${++n}`
+  return String((await payload.create({ collection: 'videos', data: { tenant: 'A', creator: creatorId, youtubeId: videoId(key), title, passedRules: true, source: 'api', kind: 'care', hiddenReason: null, publishedAt: `2026-11-${String(10 + (n % 15)).padStart(2, '0')}T00:00:00.000Z`, ...data } as never })).id)
+}
+const get = async (id: string) => (await payload.findByID({ collection: 'videos', id, overrideAccess: true, depth: 0 })) as unknown as Doc
+const getCreator = async (id: string) => (await payload.findByID({ collection: 'creators', id, overrideAccess: true, depth: 0 })) as unknown as Doc
+const post = (path: string, body: unknown, p?: Person) => h.rest(path, { method: 'POST', body, token: p ? tokens[p.id] : undefined })
+
+beforeAll(async () => {
+  h = await startPayload((o) => ({ ...o, classify, youtube: { apiKey: () => 'made-up-key', fetch: (...a) => yt.fetch(...a), sleep: async () => {} } }))
+  payload = h.payload
+  curator = await person(payload, 'A', 'curator')
+  curator2 = await person(payload, 'A', 'curator')
+  staff = await person(payload, 'A', 'staff')
+  member = await person(payload, 'A')
+  curatorB = await person(payload, 'B', 'curator')
+  admin = await person(payload, 'A', 'admin')
+  for (const p of [curator, curator2, staff, member, curatorB, admin]) tokens[p.id] = await tokenOf(payload, p)
+})
+afterAll(() => stopHarness(payload))
+beforeEach(() => {
+  ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: true }
+})
+
+describe('patterns', () => {
+  it('match anywhere, ignoring case, with * for any text, after NFKC and squeezed spaces', () => {
+    expect(titleMatcher('ep. *')('Ep. 12: Setting up')).toBe(true)
+    expect(titleMatcher('Ep. * part 2')('Ep. 4 Making a frame, part 2')).toBe(true)
+    expect(titleMatcher('Ep. * part 2')('Part 2 of Ep. 4')).toBe(false)
+    expect(titleMatcher('live  q&a')('Our LIVE Q&A night')).toBe(true)
+    expect(titleMatcher('ＬＩＶＥ')('live session')).toBe(true)
+    expect(titleMatcher('live')(null)).toBe(false)
+    expect(cleanPattern('  Ep.   **  one ')).toBe('Ep. * one')
+  })
+
+  it('refuse * alone, more than 100 characters, more than 5 wildcards and anything that isn’t text', () => {
+    for (const bad of ['*', ' * ** ', 'x'.repeat(101), 'a*b*c*d*e*f*g', '', '   ', 42, null, 'y'.repeat(5000)]) expect(patternProblem(bad)).toBeTruthy()
+    for (const good of ['x'.repeat(100), 'a*b*c*d*e*f', 'Live']) expect(patternProblem(good)).toBeNull()
+    expect(() => titleMatcher('*')).toThrow()
+  })
+
+  it('a long pattern on a long title stays fast', () => {
+    const pattern = `${'a'.repeat(15)}*${'a'.repeat(15)}*${'a'.repeat(15)}*${'a'.repeat(15)}*${'a'.repeat(15)}*b`
+    const title = 'a'.repeat(100_000)
+    const start = performance.now()
+    for (let i = 0; i < 20; i++) expect(titleMatcher(pattern)(title)).toBe(false)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+
+  it('a rule that is off or can’t be used is skipped; the first match wins', () => {
+    const rules = [{ id: '1', pattern: 'live', enabled: false }, { id: '2', pattern: '*' }, { id: '3', pattern: 'Live*night' }, { id: '4', pattern: 'night' }]
+    expect(ruleForTitle('Live Q&A night', rules)?.id).toBe('3')
+    expect(ruleForTitle('Something else', rules)).toBeNull()
+  })
+})
+
+describe('the preview', () => {
+  it('lists hidden matches newest first and counts the ones a channel rule holds back; never a person’s choice, an edit, a gone or a feed-only video', async () => {
+    const c = await creator()
+    const other = await creator()
+    const open1 = await video(c, 'Live Q&A one', { publishedAt: '2026-11-01T00:00:00.000Z' })
+    const open2 = await video(c, 'Live Q&A two', { publishedAt: '2026-11-05T00:00:00.000Z', kind: 'vlog', passedRules: false, hiddenReason: 'Type: vlog' })
+    await video(c, 'Live Q&A short', { passedRules: false, hiddenReason: 'Rule: Short' })
+    await video(c, 'Live Q&A hidden by a person', { choice: 'hide' })
+    await video(c, 'Live Q&A locked', { locked: true })
+    await video(c, 'Live Q&A gone', { unavailable: true })
+    await video(c, 'Live Q&A feed only', { source: 'rss', passedRules: false })
+    await video(c, 'Live Q&A shown', { choice: 'show' })
+    await video(c, 'Something else')
+    await video(other, 'Live Q&A of another creator')
+    const p = await titleMatches(payload, { req: reqOf(curator), creator: c, pattern: ' live  q&a ' })
+    expect(p.pattern).toBe('live q&a')
+    expect(p.matches.map((m) => m.id)).toEqual([open2, open1])
+    expect(p.count).toBe(2)
+    expect(p.heldByChannelRule).toBe(1)
+    expect(p.truncated).toBe(false)
+  })
+
+  it('refuses a signed-out visitor (401), a person with no role (403), another site’s curator and a missing creator (404), and a bad pattern (400)', async () => {
+    const c = await creator()
+    expect((await post(`/creators/${c}/title-matches`, { pattern: 'live' })).status).toBe(401)
+    expect((await post(`/creators/${c}/title-matches`, { pattern: 'live' }, member)).status).toBe(403)
+    const other = await post(`/creators/${c}/title-matches`, { pattern: 'live' }, curatorB)
+    const missing = await post('/creators/000000000000000000000000/title-matches', { pattern: 'live' }, curator)
+    expect(other.status).toBe(404)
+    expect(missing.status).toBe(404)
+    expect(other.body).toEqual(missing.body)
+    const bad = await post(`/creators/${c}/title-matches`, { pattern: '*' }, curator)
+    expect(bad.status).toBe(400)
+    expect(bad.body.errors[0].message).toMatch(/on its own/)
+    for (const p of [curator, staff, admin]) expect((await post(`/creators/${c}/title-matches`, { pattern: 'live' }, p)).status).toBe(200)
+  })
+
+  it('with titleRules.enabled false, all three routes answer 404', async () => {
+    const c = await creator()
+    ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: false }
+    for (const route of ['title-matches', 'show-matches', 'title-rules']) expect((await post(`/creators/${c}/${route}`, { pattern: 'live', ids: ['x'] }, curator)).status).toBe(404)
+  })
+})
+
+describe('showing matches', () => {
+  it('shows each chosen video as the curator’s Always show, records the pattern, and the public can see it', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A three')
+    const before = await payload.find({ collection: 'videos', ...as(null, 'A'), where: { id: { equals: id } } })
+    expect(before.totalDocs).toBe(0)
+    const r = await post(`/creators/${c}/show-matches`, { pattern: 'live q&a', ids: [id] }, curator)
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({ pattern: 'live q&a', shown: 1, refused: [] })
+    const v = await get(id)
+    expect(v.choice).toBe('show')
+    expect(v.shown).toBe(true)
+    expect(v.locked).toBe(true)
+    expect(v.claim).toMatch(new RegExp(`^${curator.id}:`))
+    expect(v.shownByRule.pattern).toBe('live q&a')
+    expect(v.shownByRule.rule ?? null).toBeNull()
+    expect(v.ruleShown ?? false).toBe(false)
+    const after = await payload.find({ collection: 'videos', ...as(null, 'A'), where: { id: { equals: id } } })
+    expect(after.totalDocs).toBe(1)
+    expect(after.docs[0]).not.toHaveProperty('shownByRule')
+    expect(after.docs[0]).not.toHaveProperty('ruleShown')
+  })
+
+  it('refuses the whole request when an ID isn’t a video of this creator, and writes nothing', async () => {
+    const c = await creator()
+    const other = await creator()
+    const mine = await video(c, 'Live Q&A mine')
+    const theirs = await video(other, 'Live Q&A theirs')
+    const r = await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [mine, theirs] }, curator)
+    expect(r.status).toBe(400)
+    expect((await get(mine)).choice ?? null).toBeNull()
+    expect((await get(theirs)).choice ?? null).toBeNull()
+    for (const ids of [[], 'x', [1], Array.from({ length: 501 }, (_, i) => `x${i}`)]) expect((await post(`/creators/${c}/show-matches`, { pattern: 'live', ids }, curator)).status).toBe(400)
+    expect((await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [mine], rule: 'made-up-rule' }, curator)).status).toBe(400)
+  })
+
+  it('checks each video again at write time: a channel rule, a person’s choice, an edit, a gone video or a title that no longer matches is refused and left alone', async () => {
+    const c = await creator()
+    const ok = await video(c, 'Live Q&A fine')
+    const ruled = await video(c, 'Live Q&A ruled')
+    const decided = await video(c, 'Live Q&A decided')
+    const edited = await video(c, 'Live Q&A edited')
+    const gone = await video(c, 'Live Q&A gone later')
+    const renamed = await video(c, 'Live Q&A renamed')
+    // Changes after the preview, as the sync or another person would make them.
+    await payload.update({ collection: 'videos', id: ruled, data: { hiddenReason: 'Rule: Short', passedRules: false } as never, overrideAccess: true })
+    await reviewVideo(payload, { req: reqOf(curator2), id: decided, choice: 'hide' })
+    await payload.update({ collection: 'videos', id: edited, data: { locked: true } as never, overrideAccess: true })
+    await payload.update({ collection: 'videos', id: gone, data: { unavailable: true } as never, overrideAccess: true })
+    await payload.update({ collection: 'videos', id: renamed, data: { title: 'Something else now' } as never, overrideAccess: true })
+    const r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a', ids: [ok, ruled, decided, edited, gone, renamed] })
+    expect(r.shown).toBe(1)
+    expect(Object.fromEntries(r.refused.map((x) => [x.id, x.reason]))).toEqual({
+      [ruled]: 'A channel rule hides it.',
+      [decided]: 'A person already decided on it.',
+      [edited]: 'A person changed it, so it’s theirs to show.',
+      [gone]: 'Gone from YouTube.',
+      [renamed]: 'Its title no longer matches.',
+    })
+    expect((await get(ok)).choice).toBe('show')
+    for (const id of [ruled, edited, gone, renamed]) {
+      const v = await get(id)
+      expect(v.choice ?? null).toBeNull()
+      expect(v.shown).toBe(false)
+      expect(v.shownByRule?.pattern ?? null).toBeNull()
+    }
+    expect((await get(decided)).choice).toBe('hide')
+  })
+
+  it('a curator showing and another curator hiding the same video at once: exactly one decides', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A race')
+    const [shown, hidden] = await Promise.allSettled([showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live', ids: [id] }), reviewVideo(payload, { req: reqOf(curator2), id, choice: 'hide' })])
+    const v = await get(id)
+    const showWon = shown.status === 'fulfilled' && shown.value.shown === 1
+    const hideWon = hidden.status === 'fulfilled'
+    expect(showWon !== hideWon).toBe(true)
+    expect(v.choice).toBe(showWon ? 'show' : 'hide')
+  })
+
+  it('records the saved rule it was asked to use', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A ruled by a saved rule')
+    const { rule } = await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A' })
+    const r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A', ids: [id], rule: rule.id })
+    expect(r.shown).toBe(1)
+    expect((await get(id)).shownByRule.rule).toBe(rule.id)
+  })
+
+  it('refuses the same people the preview does', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A refused')
+    expect((await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [id] })).status).toBe(401)
+    expect((await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [id] }, member)).status).toBe(403)
+    expect((await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [id] }, curatorB)).status).toBe(404)
+    expect((await get(id)).choice ?? null).toBeNull()
+  })
+})
+
+describe('saving rules', () => {
+  it('stamps who and when from the request, and turns an old pattern back on instead of adding it twice', async () => {
+    const c = await creator()
+    const first = await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: '  Live   Q&A ' })
+    expect(first.added).toBe(true)
+    expect(first.rule.pattern).toBe('Live Q&A')
+    let stored = (await getCreator(c)).titleRules
+    expect(stored).toHaveLength(1)
+    expect(stored[0].addedBy).toBe(curator.id)
+    expect(Date.now() - Date.parse(stored[0].addedAt)).toBeLessThan(60_000)
+    const addedAt = stored[0].addedAt
+    await payload.update({ collection: 'creators', id: c, data: { titleRules: [{ ...stored[0], enabled: false }] } as never, overrideAccess: true })
+    const again = await saveTitleRule(payload, { req: reqOf(curator2), creator: c, pattern: 'live q&a' })
+    expect(again.added).toBe(false)
+    expect(again.rule.id).toBe(first.rule.id)
+    stored = (await getCreator(c)).titleRules
+    expect(stored).toHaveLength(1)
+    expect(stored[0].enabled).toBe(true)
+    expect(stored[0].addedBy).toBe(curator.id)
+    expect(stored[0].addedAt).toBe(addedAt)
+  })
+
+  it('the stamp can’t be forged: a kept row keeps its stamp, a new row is stamped as new, and a repeated row ID is refused', async () => {
+    const c = await creator()
+    await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live' })
+    const row = (await getCreator(c)).titleRules[0]
+    const forged = { addedBy: 'made-up-someone', addedAt: '2001-01-01T00:00:00.000Z' }
+    const repeated = await h.rest(`/creators/${c}`, { method: 'PATCH', token: tokens[staff.id], body: { titleRules: [{ ...row }, { ...row, pattern: 'Night' }] } })
+    expect(repeated.status).toBe(400)
+    expect((await getCreator(c)).titleRules).toHaveLength(1)
+    const r = await h.rest(`/creators/${c}`, {
+      method: 'PATCH',
+      token: tokens[staff.id],
+      body: { titleRules: [{ ...row, ...forged }, { id: '0123456789abcdef01234567', pattern: 'Night', ...forged }, { pattern: 'Morning', ...forged }, { pattern: 'live', ...forged }] },
+    })
+    expect(r.status).toBe(200)
+    const rows = (await getCreator(c)).titleRules as Doc[]
+    expect(rows.map((x) => x.pattern)).toEqual(['Live', 'Night', 'Morning'])
+    expect(rows[0]).toMatchObject({ id: row.id, addedBy: curator.id, addedAt: row.addedAt })
+    for (const x of rows.slice(1)) {
+      expect(x.id).not.toBe(row.id)
+      expect(x.addedBy).toBe(staff.id)
+      expect(x.addedAt).not.toBe(forged.addedAt)
+    }
+  })
+
+  it('refuses a bad pattern, the same people as the other routes, and more than 50 rules', async () => {
+    const c = await creator()
+    expect((await post(`/creators/${c}/title-rules`, { pattern: 'a*b*c*d*e*f*g' }, curator)).status).toBe(400)
+    expect((await post(`/creators/${c}/title-rules`, { pattern: 'live' })).status).toBe(401)
+    expect((await post(`/creators/${c}/title-rules`, { pattern: 'live' }, member)).status).toBe(403)
+    expect((await post(`/creators/${c}/title-rules`, { pattern: 'live' }, curatorB)).status).toBe(404)
+    expect((await getCreator(c)).titleRules ?? []).toHaveLength(0)
+    const full = await creator({ titleRules: Array.from({ length: 50 }, (_, i) => ({ pattern: `Made-up ${i}` })) })
+    expect((await post(`/creators/${full}/title-rules`, { pattern: 'One more' }, curator)).status).toBe(400)
+    expect((await post(`/creators/${full}/title-rules`, { pattern: 'made-up 3' }, curator)).status).toBe(200)
+  })
+
+  it('a curator can’t write rules directly, and only the site’s staff read them; the public can’t filter on them', async () => {
+    const c = await creator()
+    await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live' })
+    expect((await h.rest(`/creators/${c}`, { method: 'PATCH', token: tokens[curator.id], body: { titleRules: [{ pattern: 'Other' }] } })).status).toBe(403)
+    const read = async (p: Person | null) => (await payload.findByID({ collection: 'creators', id: c, depth: 0, ...as(p, 'A'), disableErrors: true })) as unknown as Doc
+    expect((await read(curator)).titleRules).toHaveLength(1)
+    expect((await read(null))?.titleRules ?? []).toHaveLength(0)
+    expect((await read(curatorB))?.titleRules ?? []).toHaveLength(0)
+    const filtered = await h.rest(`/creators?where[titleRules.pattern][equals]=Live`, { site: 'A' })
+    expect(filtered.status).toBe(403)
+  })
+})
+
+describe('the sync applies saved rules', () => {
+  const CH = channelId('rules')
+  let c = ''
+  beforeAll(async () => {
+    yt.addChannel(CH, '@titlerules')
+    c = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up ruled creator', videosDefault: 'picked', channels: [{ handle: '@titlerules', channelId: CH }], titleRules: [{ pattern: 'Live Q&A' }, { pattern: 'Workshop', enabled: false }] } as never })).id)
+  })
+  const byYt = async (id: string) => (await payload.find({ collection: 'videos', where: { youtubeId: { equals: id } }, overrideAccess: true, depth: 0 })).docs[0] as unknown as Doc
+
+  it('shows a new matching video that passed the rules under a picked creator, and nothing a channel rule, the classifier or a rule that’s off holds back', async () => {
+    yt.upload(CH, { id: videoId('match'), title: 'Live Q&A for everyone', seconds: 900 })
+    yt.upload(CH, { id: videoId('short'), title: 'Live Q&A #shorts', seconds: 40 })
+    yt.upload(CH, { id: videoId('vlog'), title: 'Live Q&A vlog', seconds: 900 })
+    yt.upload(CH, { id: videoId('offtopic'), title: 'Live Q&A off topic', seconds: 900 })
+    yt.upload(CH, { id: videoId('off'), title: 'Workshop night', seconds: 900 })
+    yt.upload(CH, { id: videoId('plain'), title: 'A plain one', seconds: 900 })
+    const report = await syncCreator(payload, c, {})
+    expect(report.ruleShown).toBe(1)
+    const match = await byYt(videoId('match'))
+    expect(match).toMatchObject({ ruleShown: true, shown: true })
+    expect(match.choice ?? null).toBeNull()
+    expect(match.locked).toBe(false)
+    expect(match.shownByRule.pattern).toBe('Live Q&A')
+    expect(match.shownByRule.rule).toBe((await getCreator(c)).titleRules[0].id)
+    for (const k of ['short', 'vlog', 'offtopic', 'off', 'plain']) {
+      const v = await byYt(videoId(k))
+      expect(v.shown).toBe(false)
+      expect(v.ruleShown ?? false).toBe(false)
+    }
+    const visible = (await payload.find({ collection: 'videos', ...as(null, 'A'), where: { creator: { equals: c } }, pagination: false })).docs.map((d) => (d as Doc).title)
+    expect(visible).toEqual(['Live Q&A for everyone'])
+  })
+
+  it('a person can’t write ruleShown or shownByRule', async () => {
+    const id = String((await byYt(videoId('plain'))).id)
+    const r = await h.rest(`/videos/${id}`, { method: 'PATCH', token: tokens[staff.id], body: { ruleShown: true, shownByRule: { pattern: 'forged', rule: null, at: null }, kind: 'care' } })
+    expect(r.status).toBe(200)
+    const v = await get(id)
+    expect(v.ruleShown ?? false).toBe(false)
+    expect(v.shownByRule?.pattern ?? null).toBeNull()
+    expect(v.shown).toBe(false)
+  })
+
+  it('does nothing with titleRules.enabled false, or under a creator whose videos show by the rules', async () => {
+    ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: false }
+    yt.upload(CH, { id: videoId('disabled'), title: 'Live Q&A while off', seconds: 900 })
+    await syncCreator(payload, c, {})
+    expect((await byYt(videoId('disabled'))).ruleShown ?? false).toBe(false)
+    ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: true }
+    const CH2 = channelId('rules2')
+    yt.addChannel(CH2, '@titlerules2')
+    const byRules = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up rules creator', videosDefault: 'rules', channels: [{ handle: '@titlerules2', channelId: CH2 }], titleRules: [{ pattern: 'Live' }] } as never })).id)
+    yt.upload(CH2, { id: videoId('byrules'), title: 'Live one', seconds: 900 })
+    await syncCreator(payload, byRules, {})
+    const v = await byYt(videoId('byrules'))
+    expect(v.shown).toBe(true)
+    expect(v.ruleShown ?? false).toBe(false)
+  })
+})
+
+describe('options', () => {
+  it('a bad titleRules option refuses startup', () => {
+    for (const bad of ['yes', null, [], { enabled: 'yes' }]) expect(() => checkOptions({ scope, enabled: () => true, titleRules: bad } as never, { collections: [] } as never)).toThrow(/titleRules/)
+    expect(() => checkOptions({ scope, enabled: () => true, titleRules: { enabled: false } } as never, { collections: [] } as never)).not.toThrow()
+  })
+})

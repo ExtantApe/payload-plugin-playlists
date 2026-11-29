@@ -84,6 +84,8 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
       if (!isFn(fn)) fail(`\`overrides.${k}\` must be a function (collection) => collection.`)
     }
   }
+  const tr = options.titleRules
+  if (tr !== undefined && (!tr || typeof tr !== 'object' || Array.isArray(tr) || (tr.enabled !== undefined && typeof tr.enabled !== 'boolean'))) fail('`titleRules` must be `{ enabled?: boolean }`, or left out.')
   const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ...(options.collections ?? {}) }
   const existing = new Set((config.collections ?? []).map((c) => c.slug))
   for (const slug of Object.values(collections)) if (existing.has(slug)) fail(`the config already has a "${slug}" collection. Remove it: the plugin adds it.`)
@@ -108,6 +110,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     videosDefault,
     descriptionChars,
     adminReviewPath,
+    titleRules: { enabled: tr?.enabled !== false },
   }
 }
 

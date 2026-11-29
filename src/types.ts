@@ -131,6 +131,12 @@ export type PlaylistsOptions = {
    */
   admin?: { reviewPath?: string } | false
   ensureIndexes?: 'startup' | 'manual'
+  /**
+   * Title patterns and title rules: a curator previews a creator's hidden videos by title, shows the ones they pick, and
+   * saves a pattern as a rule the sync applies to new videos. `enabled: false` turns off the three routes and the
+   * sync step; stored rules stay. Default on.
+   */
+  titleRules?: { enabled?: boolean }
 }
 
 export type ResolvedOptions = PlaylistsOptions & {
@@ -152,6 +158,7 @@ export type ResolvedOptions = PlaylistsOptions & {
   videosDefault: 'rules' | 'picked'
   descriptionChars: number
   adminReviewPath: string
+  titleRules: { enabled: boolean }
 }
 
 export type { Field }

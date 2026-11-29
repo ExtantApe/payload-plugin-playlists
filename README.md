@@ -2,7 +2,7 @@
 
 Playlists for Payload: a curated list of YouTube creators for your site, with rules per channel, RSS checks before any Data API call, a daily unit cap, a curator's yes where you want one, and click-to-play youtube-nocookie embeds.
 
-**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 397 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have their fields but no display or detection yet.
+**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 424 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have their fields but no display or detection yet. Title rules have never had a curator or a real admin behind them: the routes ran only in tests.
 
 ## What it does
 
@@ -17,6 +17,7 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 - One review digest a day per site when videos wait (nothing for an empty queue), and one at once past 25 waiting, through your `notify`. Each goes at most once a day, and the daily one is skipped on a day the "at once" one already went. A send that fails is tried again on the next run.
 - A review queue in the admin (`/admin/playlists-review`) for curators: every waiting video with "Always show" and "Always hide" buttons named with its title, a player to watch it in place, and a live region that says what was saved or refused. The admin nav shows how many wait.
 - A "Sync now" button on each creator, for the site's editors. It reads the creator in full and re-checks its videos, through the same unit ledger, daily cap and run lock, so two clicks run one sync and the second gets "syncing already". A creator rests 10 minutes after any sync before the button works again, and a site can be given its own share of the day's units.
+- **Title patterns and title rules.** A curator types part of a title (`Live Q&A`, or `Ep. *` with `*` for any text) and sees the creator's hidden videos that match, newest first, up to 500. They can show the ones they pick in one step, each as their own Always show, and save the pattern as a rule. The sync then shows a new video whose title matches a rule that's on, when it passed the channel rules and the classifier but waits under a picked creator. A pattern never lifts a channel rule, Always show or Always hide, a person's edit, a gone video or one only the feed has seen. Patterns are matched with plain string search after Unicode NFKC, at most 100 characters and 5 `*`, and `*` on its own is refused.
 - Server functions and page components for the public pages: the creator list, a creator's page, the video grid, and a video's page with the player. The site mounts them in its own routes.
 - The `Player` component shows the thumbnail and a real button named "Play: <title>". YouTube's player (youtube-nocookie.com) loads only after the click, and focus moves to it. A video YouTube won't let be embedded gets a "Watch on YouTube" link instead.
 
@@ -27,7 +28,7 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 | Who | What |
 |---|---|
 | Signed-out visitor, or signed in with no role | Videos that are shown, not gone, from a listed creator who hasn't asked not to be featured, and either a curator's "Always show" or a `rules` creator, on the visitor's site. Listed creators. With scope and no site, nothing. |
-| Curator of a site | Every creator and video of that site, and its review queue; on videos, only `shown`, `choice`, `kind`, `locked` and the topic fields. |
+| Curator of a site | Every creator and video of that site, and its review queue; on videos, only `shown`, `choice`, `kind`, `locked` and the topic fields. Previews and shows title matches and saves title rules through the three routes below, never by editing the creator. |
 | Editor of a site | Creates, changes and deletes creators and videos of that site, and runs Sync now on its creators. Can't move a record to another site. |
 | Admin | Everything. |
 
@@ -35,12 +36,14 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 
 **Some fields belong to the sync and the review.** A write with a person on the request, an admin's included, never sets them, on a new record or an existing one, unless server code passes the plugin's `SYNC_CONTEXT` (below):
 
-- **Videos:** `claim`, `hiddenReason`, `ruleKey`, `passedRules`, `source`, `curation`, `channelId`, `unavailable`, `unavailableSince`, `embeddable`, `madeForKids` and, with `topics`, the topic names.
+- **Videos:** `claim`, `hiddenReason`, `ruleKey`, `passedRules`, `source`, `curation`, `channelId`, `unavailable`, `unavailableSince`, `embeddable`, `madeForKids`, `ruleShown`, `shownByRule` and, with `topics`, the topic names. `shownByRule` is also set by `showMatches`, after its checks.
 - **Creators:** `lastSyncedAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince` and `syncNote`, and on each channel `uploads`, `backfillToken`, `backfillDone` and `rssSeen`.
 
 The plugin drops a sent value without an error and keeps what's stored, because the admin sends the whole record back on save. On a new video `unavailable` starts off, so a video a person adds by hand shows only through a person's choice (**Always show**, or **Shown** ticked). The sync, the review and server code that writes with no person on the request set these fields. `doNotFeature` and its note are still for editors and admins to write.
 
 **`SYNC_CONTEXT` marks a write as the sync's own.** When server code passes `context: { [SYNC_CONTEXT]: true }`, the plugin treats the write that way even with a person on the request. The write can set the fields above, and the plugin skips its other checks for a person's write: the site and curator limits, locking an edited video against the sync, keeping the choice and **Shown** in step, and the review claim. It doesn't call `revalidate` for that write either. Access control is unchanged by it. Pass it only from trusted server code, and never build a `context` from request input.
+
+**Title rules carry who added them and when.** On every write but the sync's, a stored row keeps its stored `addedAt` and `addedBy`, and a new row or one with an unknown ID gets the time and the person of the request; sent values are dropped. Patterns are stored cleaned, and a pattern already on the creator isn't added twice. A creator has at most 50 rules.
 
 When a person points a channel row at a different channel, the row's sync state starts over, so the next sync looks the channel up and reads its uploads from the start. A handle edit that resolves to the same channel keeps its state.
 
@@ -56,7 +59,7 @@ Everything not listed here is for an admin and the record's own site's curators 
 
 - **Videos:** `id`, `title`, `youtubeId`, `creator`, `publishedAt`, `shown`, `kind`, `choice`, `description`, `duration`, `thumbnail`, `playlists`, `unavailable`, `embeddable`, `madeForKids`, `createdAt`, `updatedAt`, the topic field and its state (with `topics`), and the site's own fields (its site field, and any it adds by override).
 - **Creators:** `id`, `name`, `slug`, `listed`, `website`, `bio`, `avatar`, `videosDefault`, `showsDisplay`, `shows`, and inside `channels` only `handle`, `title`, `channelId` and `playlists`; `createdAt`, `updatedAt`, and the site's own fields. `videosDefault` ("Which videos") is public because a site's own visibility rules read it and filter on it.
-- **Not public:** on videos `hiddenReason`, `ruleKey`, `locked`, `source`, `channelId`, `curation`, `passedRules`, `unavailableSince`, `claim` and the classifier's topic names; on creators `doNotFeature`, `doNotFeatureNote`, the schedule (`syncDays`, `syncHour`), the sync's dates, `syncNote`, and in each channel `excludeKeywords`, `minMinutes`, the topic settings, `uploads`, `backfillToken`, `backfillDone`, `rssSeen` and `curation`. Those channel fields are the curators' own rules and the sync's state; no page reads them (confirmed by the maintainers, 2026-11-11). A withheld list field reads as an empty list.
+- **Not public:** on videos `hiddenReason`, `ruleKey`, `locked`, `source`, `channelId`, `curation`, `passedRules`, `unavailableSince`, `claim`, `ruleShown`, `shownByRule` and the classifier's topic names; on creators `titleRules`, `doNotFeature`, `doNotFeatureNote`, the schedule (`syncDays`, `syncHour`), the sync's dates, `syncNote`, and in each channel `excludeKeywords`, `minMinutes`, the topic settings, `uploads`, `backfillToken`, `backfillDone`, `rssSeen` and `curation`. Those channel fields are the curators' own rules and the sync's state; no page reads them (confirmed by the maintainers, 2026-11-11). A withheld list field reads as an empty list.
 - **Unit ledger:** editors see the day, whether it's stopped, and their own sites' units; the day's total and the digests are for admins. A creator's website takes http and https links only.
 
 ## What each site must add
@@ -139,6 +142,7 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `revalidate` | none | Your cache, after a sync or a person's change |
 | `overrides` | none | `creators`, `videos`, `usage`: `(collection) => collection` |
 | `collections` | `creators`, `videos`, `playlists-usage` | Slugs |
+| `titleRules.enabled` | `true` | `false` turns off the three title routes and the sync's title step (they answer 404); stored rules stay |
 
 ## Commands
 
@@ -148,18 +152,24 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `syncCreator(payload, id, { full?, recheck?, budget? })` | One creator, now. No access check: for your own server code |
 | `syncNow(payload, { req, id })` | Sync now for a person: an editor of the creator's site, or an admin. 401 signed out, 403 without an editor's role, 404 for a creator that doesn't exist or isn't theirs, 409 while a run is going, 429 inside the cooldown (with `retryAfter` in seconds and a `Retry-After` header on the route) |
 | `reviewVideo(payload, { req, id, choice })` | A curator's yes or no, with the claim |
+| `titleMatches(payload, { req, creator, pattern })` | The creator's hidden videos whose titles match: `{ pattern, count, matches, truncated, heldByChannelRule }`, newest first, up to 500 |
+| `showMatches(payload, { req, creator, pattern, ids, rule? })` | Shows the chosen IDs as the person's Always show: `{ pattern, shown, refused: [{ id, reason }] }`. An ID that isn't a video of this creator refuses the whole request (400). Each video is checked again inside its own write's transaction, and one that changed since the preview or that another curator holds is refused and left alone |
+| `saveTitleRule(payload, { req, creator, pattern })` | Saves the pattern as a rule, on, or turns the same pattern back on: `{ rule, added }` |
 | `reviewQueueCount(payload, { req, site? })` | How many videos wait for this person's yes, for a dashboard: their sites for a curator or editor, every site for an admin, 0 for anyone else |
 | `sendReviewDigest(payload, { mode: 'daily' \| 'urgent' })` | The digest |
 | `sweepGoneVideos(payload, { now?, limit? })` | With `goneVideos.mode: 'clear'`: asks YouTube once more about videos gone longer than `clearAfterDays` (50 a unit, inside the daily cap), clears the details of those still gone and marks the others back. Clears nothing without YouTube's answer |
 
 `syncDue`, `syncCreator`, `sendReviewDigest` and `sweepGoneVideos` are for the site's own cron and server code: they check no person, so call them only after your own check (a cron secret, for example) and never straight from a request.
 
-Two routes, both for signed-in staff only (401 signed out), answering `{ errors: [{ message }] }` on a refusal:
+Five routes, all for signed-in staff only (401 signed out), answering `{ errors: [{ message }] }` on a refusal. The three title routes are for curators and editors of the creator's site and admins: 403 with no such role, and another site's creator gets the same 404 as a missing one.
 
 | Route | What it does |
 |---|---|
 | `POST /api/creators/:id/sync` | `syncNow` |
 | `POST /api/videos/:id/review` with `{ "choice": "show" \| "hide" }` | `reviewVideo` |
+| `POST /api/creators/:id/title-matches` with `{ "pattern" }` | `titleMatches` |
+| `POST /api/creators/:id/show-matches` with `{ "pattern", "ids", "rule"? }` | `showMatches` |
+| `POST /api/creators/:id/title-rules` with `{ "pattern" }` | `saveTitleRule` |
 
 ## Pages
 

@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-29: title patterns and title rules
+
+- **Promises:** pattern limits and normalization; plain string search that stays fast; the preview's list and counts; a pattern never lifts a channel rule, a person's choice, a person's edit, a gone or a feed-only video; every chosen ID belongs to the creator; the check runs again at write time; another curator's claim holds; the stamp can't be forged; one rule per pattern, at most 50; `titleRules` read by the site's staff only and not filterable by the public; a person can't write `ruleShown` or `shownByRule`; the sync's step and what it never does; every route's refusals; the option off; a bad option refuses startup.
+- **Added** (`test/titleRules.test.ts`, 21 tests), and the route list in `test/units.test.ts`.
+- **Seen to fail:** skipping the write-time check, keeping a sent stamp on a stored row, and leaving `ruleShown` and `shownByRule` writable by a person each failed one test, and were put back.
+- **Skipped:** the category filter (section 6 isn't built); the rule log (its own change).
+- **Not tested:** a real admin, a real curator, the SQL adapters.
+
 ## 2026-11-28: a test database that fails to start
 
 - **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.

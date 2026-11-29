@@ -15,3 +15,11 @@ export class CrossSite extends APIError {
     this.name = 'CrossSite'
   }
 }
+
+/** A video a title pattern can no longer show: something changed since the preview. */
+export class NotLiftable extends APIError {
+  constructor(reason: string) {
+    super(reason, 409, undefined, true)
+    this.name = 'NotLiftable'
+  }
+}

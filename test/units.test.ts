@@ -105,13 +105,14 @@ describe('overrides can’t remove the plugin’s rules', () => {
     const built = (overrides: PlaylistsOptions['overrides']) => build({ ...base(), overrides }).collections!
     const routes = (c: CollectionConfig) => (Array.isArray(c.endpoints) ? c.endpoints.map((e) => `${e.method} ${e.path}`) : [])
     const plain = built(undefined)
-    expect(routes(plain.find((c) => c.slug === 'creators')!)).toEqual(['post /:id/sync'])
+    const creatorRoutes = ['post /:id/sync', 'post /:id/title-matches', 'post /:id/show-matches', 'post /:id/title-rules']
+    expect(routes(plain.find((c) => c.slug === 'creators')!)).toEqual(creatorRoutes)
     expect(routes(plain.find((c) => c.slug === 'videos')!)).toEqual(['post /:id/review'])
     const shadow = { path: '/:id/sync', method: 'post' as const, handler: () => new Response('made-up') }
     const own = { path: '/mine', method: 'get' as const, handler: () => new Response('made-up') }
     const changed = built({ creators: (c) => ({ ...c, endpoints: [shadow, own] }), videos: (c) => ({ ...c, endpoints: false }) })
     const creators = changed.find((c) => c.slug === 'creators')!
-    expect(routes(creators)).toEqual(['post /:id/sync', 'post /:id/sync', 'get /mine'])
+    expect(routes(creators)).toEqual([...creatorRoutes, 'post /:id/sync', 'get /mine'])
     expect((creators.endpoints as { handler: unknown }[])[0]!.handler).not.toBe(shadow.handler)
     expect((creators.endpoints as { handler: unknown }[])[0]).toBe((plain.find((c) => c.slug === 'creators')!.endpoints as unknown[])[0])
     expect(routes(changed.find((c) => c.slug === 'videos')!)).toEqual(['post /:id/review'])
