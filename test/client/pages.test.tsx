@@ -12,7 +12,7 @@ afterEach(cleanup)
 
 const paths: PageSlots['paths'] = { videos: '/watch', creator: (s) => `/watch/c/${s}`, video: (id) => `/watch/v/${id}` }
 const slots: PageSlots = { paths, pageHref: (n) => `/watch?page=${n}`, kindHref: (k) => (k ? `/watch?kind=${k}` : '/watch') }
-const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }] }
+const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], comingSoon: false }
 const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha' }, ...extra })
 const kinds = [
   { label: 'Care', value: 'care' },
@@ -136,6 +136,24 @@ describe('the creator list and a creator’s page', () => {
     for (const l of a.getAllByRole('link')) expect(px(l, 'minHeight')).toBeGreaterThanOrEqual(44)
     expect(within(cards[1]!).getAllByRole('link')).toHaveLength(1)
     expect(cards[1]!.querySelector('img')).toBeNull()
+  })
+
+  it('a creator marked Coming soon: the words on the card, beside the name and outside the link and heading', () => {
+    render(<CreatorListPage result={{ creators: [{ ...creator, comingSoon: true }, { ...creator, id: 'c2', name: 'Made-up Beta', slug: 'made-up-beta' }] }} slots={slots} />)
+    const cards = screen.getAllByRole('article')
+    expect(within(cards[0]!).getByText('Coming soon')).toBeTruthy()
+    // Said in words, so it doesn't rest on color, and the name stays the whole heading and link.
+    expect(within(cards[0]!).getByRole('heading', { level: 2, name: 'Made-up Alpha' })).toBeTruthy()
+    expect(within(cards[0]!).getByRole('link', { name: 'Made-up Alpha' })).toBeTruthy()
+    expect(within(cards[1]!).queryByText('Coming soon')).toBeNull()
+  })
+
+  it('a Coming soon creator’s own page: the words, the empty state, and the site’s own wording when given', () => {
+    render(<CreatorPage result={{ creator: { ...creator, comingSoon: true }, videos: [], page: 1, pages: 1, total: 0 }} slots={{ ...slots, text: { comingSoon: 'Made-up soon words' } }} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
+    expect(screen.getByText('Made-up soon words')).toBeTruthy()
+    expect(screen.queryByText('Coming soon')).toBeNull()
+    expect(screen.getByRole('note').textContent).toContain('No videos yet')
   })
 
   it('no creators: the empty state', () => {
