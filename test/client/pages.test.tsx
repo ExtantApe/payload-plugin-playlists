@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { CreatorListPage, CreatorPage, VideoPage, VideosPage, type PageSlots } from '../../src/pages/index.js'
+import { CreatorListPage, CreatorName, CreatorPage, VideoPage, VideosPage, type PageSlots } from '../../src/pages/index.js'
 import type { CreatorCard, VideoCard } from '../../src/server/index.js'
 
 // The public pages, drawn from made-up answers of the server functions: real headings, lists and links, 44-pixel
@@ -12,8 +12,8 @@ afterEach(cleanup)
 
 const paths: PageSlots['paths'] = { videos: '/watch', creator: (s) => `/watch/c/${s}`, video: (id) => `/watch/v/${id}` }
 const slots: PageSlots = { paths, pageHref: (n) => `/watch?page=${n}`, kindHref: (k) => (k ? `/watch?kind=${k}` : '/watch') }
-const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }] }
-const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', slug: 'made-up-alpha' }, ...extra })
+const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }] }
+const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha' }, ...extra })
 const kinds = [
   { label: 'Care', value: 'care' },
   { label: 'Build', value: 'build' },
@@ -186,6 +186,53 @@ describe('the creator list and a creator’s page', () => {
     render(<CreatorPage result={{ error: { code: 'notFound', message: 'We couldn’t find that. It may have been removed, or the link may be wrong.' } }} slots={slots} />)
     expect(screen.getByRole('alert').textContent).toContain('We couldn’t find that.')
     expect(screen.queryByRole('article')).toBeNull()
+  })
+})
+
+describe('a creator’s short name', () => {
+  const short = { ...creator, shortName: 'MUA' }
+  const byShort = { id: 'c1', name: 'Made-up Alpha', shortName: 'MUA', slug: 'made-up-alpha' }
+
+  it('a card shows the short name, with the full name as hover text and as the link’s accessible name', () => {
+    render(<CreatorListPage result={{ creators: [short] }} slots={slots} />)
+    const card = within(screen.getByRole('article'))
+    const link = card.getByRole('link', { name: 'Made-up Alpha' })
+    expect(link.getAttribute('href')).toBe('/watch/c/made-up-alpha')
+    expect(card.getByRole('heading', { level: 2, name: 'Made-up Alpha' })).toBeTruthy()
+    const name = link.querySelector('.wl-creator-name') as HTMLElement
+    expect(name.getAttribute('title')).toBe('Made-up Alpha')
+    const seen = name.querySelector('[aria-hidden="true"]') as HTMLElement
+    expect(seen.textContent).toBe('MUA')
+    // The full name is in the page for screen readers, and nowhere a sighted reader sees it twice.
+    const spoken = [...name.children].find((el) => el !== seen) as HTMLElement
+    expect(spoken.textContent).toBe('Made-up Alpha')
+    expect(spoken.style.position).toBe('absolute')
+    expect(spoken.style.width).toBe('1px')
+    expect(card.getByRole('link', { name: /^Website ?: Made-up Alpha$/ })).toBeTruthy()
+    expect(px(link, 'minHeight')).toBeGreaterThanOrEqual(44)
+  })
+
+  it('the bylines on the grid and on a video’s page do the same', () => {
+    const { unmount } = render(<VideosPage result={{ videos: [video(1, { creator: byShort })], page: 1, pages: 1, total: 1, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
+    const by = screen.getByRole('link', { name: 'By Made-up Alpha' })
+    expect(by.querySelector('[aria-hidden="true"]')!.textContent).toBe('MUA')
+    expect(by.querySelector('[title]')!.getAttribute('title')).toBe('Made-up Alpha')
+    unmount()
+    render(<VideoPage result={{ video: { ...video(1, { creator: byShort }), description: '', topics: [] } }} slots={slots} />)
+    expect(screen.getByRole('link', { name: 'By Made-up Alpha' }).querySelector('[aria-hidden="true"]')!.textContent).toBe('MUA')
+  })
+
+  it('a creator’s own page keeps the full name as its h1', () => {
+    render(<CreatorPage result={{ creator: short, videos: [], page: 1, pages: 1, total: 0 }} slots={slots} />)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Made-up Alpha')
+  })
+
+  it('no short name, a blank one, or one equal to the name: the full name as plain text, with no extra markup', () => {
+    for (const shortName of [null, '', '   ', 'Made-up Alpha', ' Made-up Alpha ']) {
+      const { container, unmount } = render(<CreatorName creator={{ name: 'Made-up Alpha', shortName }} />)
+      expect(container.innerHTML, JSON.stringify(shortName)).toBe('Made-up Alpha')
+      unmount()
+    }
   })
 })
 

@@ -6,3 +6,4 @@ export { isError, MESSAGES, PageError, plain, serve, type Result, type WatchErro
 export { getCreator, getVideo, listCreators, listVideos, PAGE_SIZE, visitorOf, type CreatorCard, type CreatorListData, type CreatorPageData, type VideoCard, type VideoList, type VideoPageData, type VideosData, type VideoTab } from './public.js'
 export { tabsOf, tabWhere } from '../tabs.js'
 export { QUEUE_PAGE_SIZE, reviewQueue, type QueueRow, type ReviewQueueData } from './staff.js'
+export { creatorDisplayName, creatorFullName, SHORT_NAME_MAX, type NamedCreator } from '../names.js'
