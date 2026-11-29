@@ -1,9 +1,11 @@
 import type { PayloadRequest, Where } from 'payload'
 
 import { idOf } from '../access.js'
+import { topicNames } from '../collections.js'
 import { queueSitesOf, waitingWhere } from '../curation.js'
 import { youtubeImage } from '../ids.js'
 import { PageError, serve, whole, type Result } from './result.js'
+import type { ResolvedOptions, SiteId } from '../types.js'
 
 /** A video waiting for a curator's yes, as the review queue shows it. */
 export type QueueRow = {
@@ -19,28 +21,111 @@ export type QueueRow = {
   /** Why it waits, in the sync's words. */
   reason: string | null
   embeddable: boolean | null
+  /** A person's choice, `show` or `hide`, or null. */
+  choice: string | null
+  /** With topics: the video's topic state. */
+  topicState: string | null
 }
-export type ReviewQueueData = { rows: QueueRow[]; total: number; page: number; pages: number }
+/** The review screen's tabs. `suggested` waits for suggested kinds. */
+export type QueueName = 'waiting' | 'topics' | 'new' | 'hidden' | 'reviewed'
+export const QUEUES: QueueName[] = ['waiting', 'topics', 'new', 'hidden', 'reviewed']
+export type ReviewQueueData = {
+  queue: QueueName
+  rows: QueueRow[]
+  total: number
+  page: number
+  pages: number
+  /** How many are in each queue for this person, with the same filters. `topics` is left out without topics. */
+  counts: Partial<Record<QueueName, number>>
+  /** The creators this person may review, for the filter. */
+  creators: { id: string; name: string }[]
+}
+
+const notDecided: Where = { or: [{ choice: { exists: false } }, { choice: { equals: null } }] }
+const notLocked: Where = { locked: { not_equals: true } }
+const notGone: Where = { unavailable: { not_equals: true } }
+
+/**
+ * What each queue holds. Every queue is also kept to the person's sites, and read with their own access.
+ *
+ * - `waiting`: the curator's yes for picked videos and feed-only ones (`waitingWhere`).
+ * - `topics`: videos whose topic state is `review`, not decided by a person.
+ * - `new`: shown by the rules, not yet looked at by a person (no choice, not locked).
+ * - `hidden`: hidden because of their kind (or not being about the site's subject), checked by the API, not decided,
+ *   not locked; channel rules and picked videos waiting for a yes are left out.
+ * - `reviewed`: decided by a person.
+ */
+export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[] | null): Where | null {
+  const site: Where[] = o.scope.field && sites !== null ? [{ [o.scope.field]: { in: sites } }] : []
+  switch (queue) {
+    case 'waiting':
+      return waitingWhere(sites, o)
+    case 'topics':
+      return o.topics ? { and: [{ [topicNames(o).state]: { equals: 'review' } }, notDecided, notGone, ...site] } : null
+    case 'new':
+      return { and: [{ shown: { equals: true } }, notDecided, notLocked, notGone, { source: { equals: 'api' } }, ...site] }
+    case 'hidden':
+      return {
+        and: [
+          { shown: { not_equals: true } },
+          notDecided,
+          notLocked,
+          notGone,
+          { source: { equals: 'api' } },
+          { passedRules: { not_equals: true } },
+          { kind: { exists: true } },
+          { kind: { not_equals: null } },
+          { or: [{ hiddenReason: { like: 'Type:' } }, { hiddenReason: { like: 'Not about' } }] },
+          ...site,
+        ],
+      }
+    case 'reviewed':
+      return { and: [{ choice: { in: ['show', 'hide'] } }, ...site] }
+  }
+}
 
 export const QUEUE_PAGE_SIZE = 20
 
 /**
- * The curator's review queue: the videos waiting for a yes on the sites this person curates (every site for an admin).
+ * The review queues, on the sites this person curates (every site for an admin): `queue` picks one (`queueWhere`),
+ * `creator` and `kind` narrow it, and `counts` says how many each queue holds with the same filters. Default `waiting`,
+ * the videos waiting for a yes.
  * Signed out answers `signIn`; anyone without a curator's or editor's role answers `notStaff`. The read then uses the
  * person's own access (`overrideAccess: false`), so another site's videos can't come back even if the list of sites
  * were wrong.
  */
-export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?: unknown } = {}): Promise<Result<ReviewQueueData>> {
+export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?: unknown; queue?: unknown; creator?: unknown; kind?: unknown } = {}): Promise<Result<ReviewQueueData>> {
   return serve(req, async (o) => {
     if (!req.user) throw new PageError('signIn')
     const site = typeof input.site === 'string' || typeof input.site === 'number' ? input.site : null
     const who = await queueSitesOf(o, req, site)
     if (!who) throw new PageError('notStaff')
+    const queue: QueueName = QUEUES.includes(input.queue as QueueName) ? (input.queue as QueueName) : 'waiting'
     const page = whole(input.page, 1, 100_000)
+    // The filters: a creator ID and a kind the plugin knows; anything else is ignored.
+    const creator = typeof input.creator === 'string' && /^[\w-]{1,64}$/.test(input.creator) ? input.creator : null
+    const kind = typeof input.kind === 'string' && o.kinds.some((k) => k.value === input.kind) ? input.kind : null
+    const filters: Where[] = [...(creator ? [{ creator: { equals: creator } }] : []), ...(kind ? [{ kind: { equals: kind } }] : [])]
+    const whereOf = (q: QueueName): Where | null => {
+      const base = queueWhere(o, q, who.sites)
+      return base ? { and: [base, ...filters] } : null
+    }
+    const where = whereOf(queue)
+    if (!where) throw new PageError('notFound')
+    const asPerson = { overrideAccess: false as const, user: req.user, req }
+    const counts: Partial<Record<QueueName, number>> = {}
+    for (const q of QUEUES) {
+      const w = whereOf(q)
+      if (w) counts[q] = (await req.payload.count({ collection: o.collections.videos, where: w, ...asPerson })).totalDocs
+    }
+    const creators = (
+      await req.payload.find({ collection: o.collections.creators, where: o.scope.field && who.sites !== null ? { [o.scope.field]: { in: who.sites } } : {}, sort: 'name', pagination: false, depth: 0, select: { name: true } as never, ...asPerson })
+    ).docs.map((c) => ({ id: String(idOf((c as { id: unknown }).id)), name: String((c as { name?: unknown }).name ?? '') }))
+    const t = topicNames(o)
     const r = await req.payload.find({
       collection: o.collections.videos,
-      where: waitingWhere(who.sites, o) as Where,
-      sort: '-publishedAt',
+      where,
+      sort: queue === 'reviewed' ? '-updatedAt' : '-publishedAt',
       page,
       limit: QUEUE_PAGE_SIZE,
       depth: 1,
@@ -48,7 +133,7 @@ export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?:
       user: req.user,
       req,
       // The site field is read too: the internal fields' read rule needs the record's site, and refuses without it.
-      select: { title: true, youtubeId: true, creator: true, publishedAt: true, duration: true, thumbnail: true, description: true, kind: true, hiddenReason: true, embeddable: true, ...(o.scope.field ? { [o.scope.field]: true } : {}) } as never,
+      select: { title: true, youtubeId: true, creator: true, publishedAt: true, duration: true, thumbnail: true, description: true, kind: true, hiddenReason: true, embeddable: true, choice: true, ...(o.topics ? { [t.state]: true } : {}), ...(o.scope.field ? { [o.scope.field]: true } : {}) } as never,
       populate: { [o.collections.creators]: { name: true } } as never,
     })
     const rows = (r.docs as unknown as Record<string, unknown>[]).map(
@@ -64,8 +149,10 @@ export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?:
         kind: typeof v.kind === 'string' ? v.kind : null,
         reason: typeof v.hiddenReason === 'string' && v.hiddenReason ? v.hiddenReason : null,
         embeddable: typeof v.embeddable === 'boolean' ? v.embeddable : null,
+        choice: v.choice === 'show' || v.choice === 'hide' ? v.choice : null,
+        topicState: o.topics && typeof v[t.state] === 'string' ? (v[t.state] as string) : null,
       }),
     )
-    return { rows, total: r.totalDocs, page: r.page ?? page, pages: r.totalPages }
+    return { queue, rows, total: r.totalDocs, page: r.page ?? page, pages: r.totalPages, counts, creators }
   })
 }

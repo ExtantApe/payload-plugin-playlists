@@ -18,6 +18,20 @@ export type ReviewQueueRow = {
   kind: string | null
   reason: string | null
   embeddable: boolean | null
+  choice?: string | null
+  topicState?: string | null
+}
+/** Which queue the rows come from; it decides the buttons. */
+export type ReviewQueueName = 'waiting' | 'topics' | 'new' | 'hidden' | 'reviewed'
+
+const n = (count: number, one: string, many: string) => (count === 1 ? `1 video ${one}` : `${count} videos ${many}`)
+/** Each queue's heading, count line and empty line. */
+const WORDS: Record<ReviewQueueName, { heading: string; count: (total: number) => string; empty: string }> = {
+  waiting: { heading: 'Waiting for review', count: (t) => `${n(t, 'waits', 'wait')} for a yes.`, empty: 'Nothing waits for review here.' },
+  topics: { heading: 'Topic pages to check', count: (t) => `${n(t, 'waits', 'wait')} before going on topic pages.`, empty: 'No videos wait for topic pages here.' },
+  new: { heading: 'New and shown', count: (t) => `${n(t, 'is', 'are')} shown by the rules, not yet looked at by a person.`, empty: 'No new videos to look at here.' },
+  hidden: { heading: 'Hidden by kind', count: (t) => `${n(t, 'is', 'are')} hidden because of their kind.`, empty: 'No videos are hidden by kind here.' },
+  reviewed: { heading: 'Reviewed', count: (t) => `${n(t, 'has', 'have')} a person’s decision.`, empty: 'No videos have been reviewed here yet.' },
 }
 export type ReviewQueueLabels = {
   heading?: string
@@ -30,6 +44,10 @@ export type ReviewQueueLabels = {
   failed?: (title: string, why: string) => string
   saving?: (title: string) => string
   edit?: string
+  approveTopic?: string
+  rejectTopic?: string
+  kind?: string
+  saveKind?: string
 }
 export type ReviewQueueProps = {
   rows: ReviewQueueRow[]
@@ -45,6 +63,10 @@ export type ReviewQueueProps = {
   labels?: ReviewQueueLabels
   /** The fetch to use; tests pass a fake. */
   fetcher?: typeof fetch
+  /** Default `waiting`. */
+  queue?: ReviewQueueName
+  /** With topics: the videos' topic state field, for the topic queue's buttons. */
+  topicStateField?: string
 }
 
 const WHY: Record<number, string> = {
@@ -55,12 +77,14 @@ const WHY: Record<number, string> = {
 }
 
 /**
- * The curator's review queue: each waiting video with two real buttons, "Always show" and "Always hide", named with
- * the video's title. Every decision goes through the plugin's review route (`reviewVideo`, with its atomic claim), is
- * said in a live region, and takes the video off the list; focus then moves to the next video's first button, or to the
+ * A review queue: each video with real buttons named with its title. In `waiting`, "Always show" and "Always hide" go
+ * through the plugin's review route (`reviewVideo`, with its atomic claim). In `new`, `hidden` and `reviewed` they, and
+ * a kind picker with its own Save button, are plain updates with the person's own access. In `topics` the two buttons
+ * put the video on topic pages or keep it off. Every change is said in a live region, and a decided video leaves the
+ * list (it stays in `reviewed`, marked as pressed); focus then moves to the next video's first button, or to the
  * heading when none are left. A refusal is said in words and the video stays.
  */
-export function ReviewQueue({ rows: initial, total: initialTotal, api, collection = 'videos', editBase, kinds, labels, fetcher }: ReviewQueueProps) {
+export function ReviewQueue({ rows: initial, total: initialTotal, api, collection = 'videos', editBase, kinds, labels, fetcher, queue = 'waiting', topicStateField = 'speciesState' }: ReviewQueueProps) {
   const [rows, setRows] = useState(initial)
   const [total, setTotal] = useState(initialTotal)
   const [busy, setBusy] = useState<string | null>(null)
@@ -78,18 +102,24 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
     setFocusOn(null)
   }, [focusOn])
 
-  const decide = async (row: ReviewQueueRow, choice: 'show' | 'hide') => {
+  /**
+   * One change to a video. The waiting queue's yes or no goes through the review route and its claim; every other
+   * change is a plain update with the person's own access, which takes the claim, locks the video against the sync and
+   * counts as a person's decision. `stays` keeps the row on the list (the Reviewed queue, or a new kind).
+   */
+  const save = async (row: ReviewQueueRow, data: Record<string, unknown>, said: string, stays = false) => {
     if (running.current) return
     running.current = true
     setBusy(row.id)
     setProblem('')
     setStatus(labels?.saving ? labels.saving(row.title) : `Saving: ${row.title}`)
     try {
-      const res = await (fetcher ?? fetch)(`${api}/${collection}/${encodeURIComponent(row.id)}/review`, {
-        method: 'POST',
+      const review = queue === 'waiting' && 'choice' in data
+      const res = await (fetcher ?? fetch)(`${api}/${collection}/${encodeURIComponent(row.id)}${review ? '/review' : ''}`, {
+        method: review ? 'POST' : 'PATCH',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ choice }),
+        body: JSON.stringify(data),
       })
       const body = (await res.json().catch(() => null)) as { errors?: { message?: string }[] } | null
       if (!res.ok) {
@@ -98,11 +128,15 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
         setProblem(labels?.failed ? labels.failed(row.title, why) : `Not saved: ${row.title}. ${why}`)
         return
       }
+      setStatus(said)
+      if (stays) {
+        setRows((list) => list.map((r) => (r.id === row.id ? { ...r, ...(typeof data.choice === 'string' ? { choice: data.choice } : {}), ...(typeof data.kind === 'string' ? { kind: data.kind } : {}) } : r)))
+        return
+      }
       const at = rows.findIndex((r) => r.id === row.id)
       const left = rows.filter((r) => r.id !== row.id)
       setRows(left)
       setTotal((n) => Math.max(0, n - 1))
-      setStatus(choice === 'show' ? (labels?.shown ? labels.shown(row.title) : `Always show: ${row.title}. Saved.`) : labels?.hidden ? labels.hidden(row.title) : `Always hide: ${row.title}. Saved.`)
       setFocusOn(left.length ? (left[Math.min(at, left.length - 1)]!.id) : 'heading')
     } catch {
       setStatus('')
@@ -113,16 +147,20 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
     }
   }
 
-  const kindLabel = (k: string | null) => (k ? (kinds?.find((x) => x.value === k)?.label ?? k) : null)
+  const decide = (row: ReviewQueueRow, choice: 'show' | 'hide') =>
+    save(row, { choice }, choice === 'show' ? (labels?.shown ? labels.shown(row.title) : `Always show: ${row.title}. Saved.`) : labels?.hidden ? labels.hidden(row.title) : `Always hide: ${row.title}. Saved.`, queue === 'reviewed')
+  const kindDraft = useRef<Record<string, string>>({})
+
+  const kindLabel = (k: string | null | undefined) => (k ? (kinds?.find((x) => x.value === k)?.label ?? k) : null)
   const showText = labels?.show ?? 'Always show'
   const hideText = labels?.hide ?? 'Always hide'
 
   return (
     <section aria-labelledby="playlists-review-heading" data-playlists-review>
       <h2 id="playlists-review-heading" ref={heading} tabIndex={-1}>
-        {labels?.heading ?? 'Waiting for review'}
+        {labels?.heading ?? WORDS[queue].heading}
       </h2>
-      <p data-playlists-count>{labels?.waiting ? labels.waiting(total) : total === 1 ? '1 video waits for a yes.' : `${total} videos wait for a yes.`}</p>
+      <p data-playlists-count>{labels?.waiting ? labels.waiting(total) : WORDS[queue].count(total)}</p>
       <p role="status" aria-live="polite" data-playlists-status>
         {status}
       </p>
@@ -132,7 +170,7 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p data-playlists-empty>{labels?.empty ?? 'Nothing waits for review here.'}</p>
+        <p data-playlists-empty>{labels?.empty ?? WORDS[queue].empty}</p>
       ) : (
         <ul ref={list} style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '1.5rem' }}>
           {rows.map((row) => {
@@ -153,6 +191,11 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
                       </>
                     ) : null}
                   </p>
+                  {queue === 'reviewed' && row.choice ? (
+                    <p style={{ margin: 0 }} data-playlists-choice>
+                      <strong>Decided:</strong> {row.choice === 'show' ? showText : hideText}
+                    </p>
+                  ) : null}
                   {row.reason ? (
                     <p style={{ margin: 0 }}>
                       <strong>Why it waits:</strong> {row.reason}
@@ -166,12 +209,44 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
                     </details>
                   ) : null}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-                    <button type="button" data-choice="show" className="btn btn--style-primary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${showText}: ${row.title}`} aria-disabled={busy !== null} onClick={() => void decide(row, 'show')}>
-                      {showText}
-                    </button>
-                    <button type="button" data-choice="hide" className="btn btn--style-secondary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${hideText}: ${row.title}`} aria-disabled={busy !== null} onClick={() => void decide(row, 'hide')}>
-                      {hideText}
-                    </button>
+                    {queue === 'topics' ? (
+                      <>
+                        <button type="button" data-choice="show" data-topic="approved" className="btn btn--style-primary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${labels?.approveTopic ?? 'Put on topic pages'}: ${row.title}`} aria-disabled={busy !== null} onClick={() => void save(row, { [topicStateField]: 'approved' }, `On topic pages: ${row.title}. Saved.`)}>
+                          {labels?.approveTopic ?? 'Put on topic pages'}
+                        </button>
+                        <button type="button" data-topic="rejected" className="btn btn--style-secondary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${labels?.rejectTopic ?? 'Keep off topic pages'}: ${row.title}`} aria-disabled={busy !== null} onClick={() => void save(row, { [topicStateField]: 'rejected' }, `Kept off topic pages: ${row.title}. Saved.`)}>
+                          {labels?.rejectTopic ?? 'Keep off topic pages'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" data-choice="show" className="btn btn--style-primary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${showText}: ${row.title}`} aria-disabled={busy !== null} aria-pressed={queue === 'reviewed' ? row.choice === 'show' : undefined} onClick={() => void decide(row, 'show')}>
+                          {showText}
+                        </button>
+                        <button type="button" data-choice="hide" className="btn btn--style-secondary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${hideText}: ${row.title}`} aria-disabled={busy !== null} aria-pressed={queue === 'reviewed' ? row.choice === 'hide' : undefined} onClick={() => void decide(row, 'hide')}>
+                          {hideText}
+                        </button>
+                      </>
+                    )}
+                    {queue !== 'waiting' && queue !== 'topics' && kinds?.length ? (
+                      <span style={{ display: 'inline-flex', gap: '0.5rem', alignItems: 'center' }}>
+                        <label htmlFor={`playlists-kind-${row.id}`}>{labels?.kind ?? 'Kind'}</label>
+                        <select id={`playlists-kind-${row.id}`} defaultValue={row.kind ?? ''} style={{ minHeight: 44 }} onChange={(e) => void (kindDraft.current[row.id] = e.target.value)}>
+                          {row.kind ? null : <option value="">Not set</option>}
+                          {kinds.map((k) => (
+                            <option key={k.value} value={k.value}>
+                              {k.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button type="button" data-kind-save className="btn btn--style-secondary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${labels?.saveKind ?? 'Save kind'}: ${row.title}`} aria-disabled={busy !== null} onClick={() => {
+                          const kind = kindDraft.current[row.id]
+                          if (kind && kind !== row.kind) void save(row, { kind }, `Kind ${kindLabel(kind)}: ${row.title}. Saved.`, true)
+                        }}>
+                          {labels?.saveKind ?? 'Save kind'}
+                        </button>
+                      </span>
+                    ) : null}
                     {editBase ? (
                       <a href={`${editBase}/${encodeURIComponent(row.id)}`} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, minWidth: 44 }} aria-label={`${labels?.edit ?? 'Edit'}: ${row.title}`}>
                         {labels?.edit ?? 'Edit'}

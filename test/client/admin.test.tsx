@@ -128,6 +128,70 @@ describe('ReviewQueue', () => {
   })
 })
 
+describe('ReviewQueue on the other tabs', () => {
+  const ok = () => vi.fn(async () => answer(200, { doc: {} }))
+  const call = (f: ReturnType<typeof ok>, i = 0) => {
+    const [url, init] = f.mock.calls[i] as unknown as [string, RequestInit]
+    return { url, method: init.method, body: JSON.parse(init.body as string), credentials: init.credentials }
+  }
+
+  it('New: a hide is a plain update of the video, said in the live region, and the video leaves the list', async () => {
+    const fetcher = ok()
+    render(<ReviewQueue queue="new" rows={[row(1), row(2)]} total={2} api="/api" collection="videos" fetcher={fetcher as never} />)
+    expect(screen.getByRole('heading', { level: 2, name: 'New and shown' })).toBeTruthy()
+    expect(screen.getByText('2 videos are shown by the rules, not yet looked at by a person.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Always hide: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Always hide: Made-up video 1. Saved.'))
+    expect(call(fetcher)).toEqual({ url: '/api/videos/id1', method: 'PATCH', body: { choice: 'hide' }, credentials: 'include' })
+    expect(screen.queryByRole('article', { name: 'Made-up video 1' })).toBeNull()
+  })
+
+  it('Hidden by kind: a saved kind sends only the kind and the video stays; an unchanged kind sends nothing', async () => {
+    const fetcher = ok()
+    render(<ReviewQueue queue="hidden" rows={[row(1, { kind: 'vlog' })]} total={1} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Vlog', value: 'vlog' }]} fetcher={fetcher as never} />)
+    const save = screen.getByRole('button', { name: 'Save kind: Made-up video 1' })
+    fireEvent.click(save)
+    expect(fetcher).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'care' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kind Care: Made-up video 1. Saved.'))
+    expect(call(fetcher)).toMatchObject({ url: '/api/videos/id1', method: 'PATCH', body: { kind: 'care' } })
+    expect(screen.getByRole('article', { name: 'Made-up video 1' })).toBeTruthy()
+  })
+
+  it('Reviewed: the decision shows as a pressed button, a change is saved and the video stays', async () => {
+    const fetcher = ok()
+    render(<ReviewQueue queue="reviewed" rows={[row(1, { choice: 'hide' })]} total={1} api="/api" collection="videos" fetcher={fetcher as never} />)
+    expect(screen.getByRole('button', { name: 'Always hide: Made-up video 1' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Always show: Made-up video 1' }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'Always show: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Always show: Made-up video 1' }).getAttribute('aria-pressed')).toBe('true'))
+    expect(call(fetcher)).toMatchObject({ url: '/api/videos/id1', method: 'PATCH', body: { choice: 'show' } })
+    expect(screen.getByRole('article', { name: 'Made-up video 1' })).toBeTruthy()
+  })
+
+  it('Topic pages: the two buttons set the topic state field, and nothing else', async () => {
+    const fetcher = ok()
+    render(<ReviewQueue queue="topics" topicStateField="madeUpState" rows={[row(1), row(2)]} total={2} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }]} fetcher={fetcher as never} />)
+    expect(screen.queryByRole('button', { name: /Save kind/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Put on topic pages: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('On topic pages: Made-up video 1. Saved.'))
+    expect(call(fetcher)).toMatchObject({ url: '/api/videos/id1', method: 'PATCH', body: { madeUpState: 'approved' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Keep off topic pages: Made-up video 2' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kept off topic pages: Made-up video 2. Saved.'))
+    expect(call(fetcher, 1).body).toEqual({ madeUpState: 'rejected' })
+    expect(screen.getByText('No videos wait for topic pages here.')).toBeTruthy()
+  })
+
+  it('a refusal on a plain update is said as an alert, and the video stays', async () => {
+    const fetcher = vi.fn(async () => answer(409, { errors: [{ message: 'made-up' }] }))
+    render(<ReviewQueue queue="new" rows={[row(1)]} total={1} api="/api" fetcher={fetcher as never} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Always hide: Made-up video 1' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Not saved: Made-up video 1. Another curator has already decided on this video.')
+    expect(screen.getByRole('article', { name: 'Made-up video 1' })).toBeTruthy()
+  })
+})
+
 describe('SyncNowButton', () => {
   it('a creator that isn’t saved yet gets a plain line, and no button', () => {
     render(<SyncNowButton api="/api" />)

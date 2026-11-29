@@ -15,7 +15,14 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 - A weekly re-check marks videos gone from YouTube (never shown while gone) and brings titles up to date; a monthly full read finds old videos made public later. One run per creator at a time.
 - Two curators can't both decide the same video. The first decision, from `reviewVideo` or a plain edit, takes an atomic claim; after that only that curator, the site's editors and admins can change the choice. Another curator gets a 409.
 - One review digest a day per site when videos wait (nothing for an empty queue), and one at once past 25 waiting, through your `notify`. Each goes at most once a day, and the daily one is skipped on a day the "at once" one already went. A send that fails is tried again on the next run.
-- A review queue in the admin (`/admin/playlists-review`) for curators: every waiting video with "Always show" and "Always hide" buttons named with its title, a player to watch it in place, and a live region that says what was saved or refused. The admin nav shows how many wait.
+- A review screen in the admin (`/admin/playlists-review`) for curators, with a tab for each queue and how many it holds:
+  - **Waiting:** picked and feed-only videos that wait for a yes, with "Always show" and "Always hide".
+  - **Topic pages** (with `topics`): videos whose topic state is `review`, with "Put on topic pages" and "Keep off topic pages".
+  - **New:** shown by the rules and not yet looked at by a person.
+  - **Hidden by kind:** hidden because of their kind or for not being about the site's subject. Channel rules and picked videos are left out.
+  - **Reviewed:** decided by a person, newest change first, with the decision marked.
+
+  Each tab has a hint line, a creator and kind filter and 20 videos to a page. Buttons are named with the video's title, a player plays it in place, and a live region says what was saved or refused. On New, Hidden by kind and Reviewed, show, hide and a kind picker save straight to the video with the curator's own access, so each edit takes the claim and locks the video against the sync. A saved kind doesn't show a hidden video; showing it does. The admin nav shows how many wait.
 - A "Sync now" button on each creator, for the site's editors. It reads the creator in full and re-checks its videos, through the same unit ledger, daily cap and run lock, so two clicks run one sync and the second gets "syncing already". A creator rests 10 minutes after any sync before the button works again, and a site can be given its own share of the day's units.
 - Server functions and page components for the public pages: the creator list, a creator's page, the video grid, and a video's page with the player. The site mounts them in its own routes.
 - The `Player` component shows the thumbnail and a real button named "Play: <title>". YouTube's player (youtube-nocookie.com) loads only after the click, and focus moves to it. A video YouTube won't let be embedded gets a "Watch on YouTube" link instead.
@@ -185,7 +192,7 @@ export default async function Page({ searchParams }) {
 | `getCreator(req, { slug, page? })` | `{ creator, videos, page, pages, total }` | `CreatorPage` |
 | `listVideos(req, { page?, perPage?, kind?, topic? })` | `{ videos, page, pages, total, kinds, kind, topic }` | `VideosPage` (and `VideoGrid` on its own) |
 | `getVideo(req, { youtubeId })` | `{ video }` | `VideoPage`, with the click-to-play `Player` |
-| `reviewQueue(req, { page?, site? })` | `{ rows, total, page, pages }`, staff only | `ReviewQueue` from `/client` (the admin view uses it) |
+| `reviewQueue(req, { page?, site?, queue?, creator?, kind? })` | `{ queue, rows, total, page, pages, counts, creators }`, staff only. `queue` is `waiting` (the default), `topics`, `new`, `hidden` or `reviewed`; a creator ID or kind it doesn't know is ignored | `ReviewQueue` from `/client` (the admin view uses it) |
 
 - Each answers plain JSON, or `{ error: { code, message } }` with a message a page can show as it is. `isError(result)` tells them apart. Codes: `notFound`, `badInput`, `signIn`, `notStaff`, `generic`.
 - The four public functions read as a signed-out visitor of the request's site, whoever is signed in, through the collections' own read access. A curator sees on the public pages what everyone sees. A hidden video, an unlisted creator and one that doesn't exist all answer `notFound`.

@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-29: the review queues
+
+- **Promises:** each tab lists what its hint says; a curator sees only their own sites' videos and is refused another site's; signed out and members are refused on every queue; the counts match the lists with the same filters; the creator and kind filters narrow the list, and another site's creator or an unknown kind can't widen it; there is no Topic pages queue without `topics`; an inline show, hide or kind edit takes the claim, locks the video and is refused for another site's curator; a second curator can't undo the first's decision; the component sends each tab's request in the right shape and keeps the row where it should.
+- **Added:** `test/reviewQueues.test.ts` (10 tests, Local API and REST) and 5 component tests in `test/client/admin.test.tsx`. `test/staff.test.ts` now expects the rows' `choice` and `topicState`.
+- **Seen to fail:** with the reason check taken out of Hidden by kind and the not-decided check taken out of New, 3 of the 10 queue tests failed. The source was then restored.
+- **Skipped:** the admin view's tabs and filter form, which are links and a GET form over `reviewQueue`, whose inputs are tested. A browser and screen reader check is still due.
+- **Not tested:** the admin view in a browser, GraphQL, the SQL adapters.
+
 ## 2026-11-28: a test database that fails to start
 
 - **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.

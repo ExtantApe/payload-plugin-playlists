@@ -4,4 +4,4 @@
  */
 export { isError, MESSAGES, PageError, plain, serve, type Result, type WatchError } from './result.js'
 export { getCreator, getVideo, listCreators, listVideos, PAGE_SIZE, visitorOf, type CreatorCard, type CreatorListData, type CreatorPageData, type VideoCard, type VideoList, type VideoPageData, type VideosData } from './public.js'
-export { QUEUE_PAGE_SIZE, reviewQueue, type QueueRow, type ReviewQueueData } from './staff.js'
+export { QUEUE_PAGE_SIZE, QUEUES, queueWhere, reviewQueue, type QueueName, type QueueRow, type ReviewQueueData } from './staff.js'
