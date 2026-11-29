@@ -12,8 +12,8 @@ import { LINK_TARGET } from '../ui.js'
 
 const TABS: Record<QueueName, { label: string; hint: string }> = {
   waiting: { label: 'Waiting', hint: 'Picked and feed-only videos that wait for a yes.' },
-  topics: { label: 'Topic pages', hint: 'Videos that wait for a yes before going on topic pages.' },
-  new: { label: 'New', hint: 'Shown by the rules, not yet looked at by a person. Hide any that shouldn’t be shown.' },
+  topics: { label: 'Topic pages', hint: 'Videos that wait for a yes before going on topic pages. Either answer keeps the sync from changing the video, so a hidden one stays hidden until someone shows it.' },
+  new: { label: 'New', hint: 'Shown by the rules, not yet looked at by a person. Hide any that shouldn’t be shown. Saving a kind the site doesn’t show hides the video too.' },
   hidden: { label: 'Hidden by kind', hint: 'Hidden because of their kind. Show any that should be shown. A corrected kind is saved, and the video stays hidden until someone shows it.' },
   reviewed: { label: 'Reviewed', hint: 'Videos a person has decided, newest change first. Change a decision here.' },
 }

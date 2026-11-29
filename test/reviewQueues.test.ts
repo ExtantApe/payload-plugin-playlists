@@ -142,6 +142,69 @@ describe('the review queues', () => {
     expect((await listOf(curator, 'topics')).total).toBe(0)
   })
 
+  it('a kind the site doesn’t show hides a public video, as an Always hide by that curator, listed under Reviewed', async () => {
+    const id = await make('A', ids.rulesA!, { passedRules: true, kind: 'care' })
+    expect(idsOf(await listOf(curator, 'new'))).toContain(id)
+    expect((await h.rest(`/videos/${id}`, { site: 'A' })).status).toBe(200)
+    expect((await patch(id, curator, { kind: 'vlog' })).status).toBe(200)
+    const v = await video(id)
+    expect(v).toMatchObject({ kind: 'vlog', shown: false, choice: 'hide', passedRules: false, hiddenReason: 'Type: vlog', locked: true })
+    expect(String(v.claim).startsWith(`${curator.id}:`)).toBe(true)
+    // Not public any more: the signed-out visitor's read and list leave it out.
+    expect((await h.rest(`/videos/${id}`, { site: 'A' })).status).toBe(404)
+    expect((await h.rest(`/videos?where[id][equals]=${id}`, { site: 'A' })).body.docs).toEqual([])
+    // Off New, and on Reviewed with the decision marked; filtering Reviewed by the kind finds it.
+    expect(idsOf(await listOf(curator, 'new'))).not.toContain(id)
+    expect((await listOf(curator, 'reviewed', { kind: 'vlog' })).rows.find((r: Doc) => r.id === id)).toMatchObject({ choice: 'hide', kind: 'vlog' })
+    // Another curator can't undo it.
+    expect((await patch(id, curator2, { choice: 'show' })).status).toBe(409)
+    expect(await video(id)).toMatchObject({ shown: false, choice: 'hide' })
+  })
+
+  it('a hidden kind keeps a rule’s reason, and a choice to always show still wins', async () => {
+    const ruled = await make('A', ids.rulesA!, { passedRules: false, kind: 'care', hiddenReason: 'Rule: Short' })
+    expect((await patch(ruled, curator, { kind: 'vlog' })).status).toBe(200)
+    expect(await video(ruled)).toMatchObject({ kind: 'vlog', shown: false, choice: 'hide', hiddenReason: 'Rule: Short' })
+    const shown = await make('A', ids.rulesA!, { passedRules: true, kind: 'care', choice: 'show' })
+    expect((await patch(shown, curator, { kind: 'vlog' })).status).toBe(200)
+    expect(await video(shown)).toMatchObject({ kind: 'vlog', shown: true, choice: 'show', passedRules: false })
+    // A choice sent in the same write is the one kept.
+    const both = await make('A', ids.rulesA!, { passedRules: true, kind: 'care' })
+    expect((await patch(both, curator, { kind: 'vlog', choice: 'show' })).status).toBe(200)
+    expect(await video(both)).toMatchObject({ kind: 'vlog', shown: true, choice: 'show' })
+  })
+
+  it('saving a kind takes the claim, so another curator can’t then change the video', async () => {
+    const id = await make('A', ids.rulesA!, { passedRules: true, kind: 'care' })
+    expect((await patch(id, curator, { kind: 'build' })).status).toBe(200)
+    const v = await video(id)
+    expect(v).toMatchObject({ kind: 'build', shown: true, locked: true })
+    expect(v.choice ?? null).toBeNull()
+    expect(String(v.claim).startsWith(`${curator.id}:`)).toBe(true)
+    expect((await patch(id, curator2, { choice: 'hide' })).status).toBe(409)
+    expect((await patch(id, curator2, { kind: 'care' })).status).toBe(409)
+    expect(await video(id)).toMatchObject({ kind: 'build', shown: true })
+    // The same kind sent back is no change, and an editor's role still passes: the admin here.
+    expect((await patch(id, curator2, { kind: 'build' })).status).toBe(200)
+    expect((await patch(id, admin, { kind: 'care' })).status).toBe(200)
+    // The first curator holds the claim and may change it again.
+    expect((await patch(id, curator, { kind: 'build' })).status).toBe(200)
+  })
+
+  it('a kind or a choice that isn’t text is refused with a 400, and nothing changes', async () => {
+    const id = await make('A', ids.rulesA!, { passedRules: true, kind: 'care' })
+    for (const body of [{ kind: { $ne: null } }, { kind: ['care'] }, { kind: 5 }, { choice: { $ne: null } }, { speciesState: { $exists: true } }]) {
+      const res = await patch(id, curator, body)
+      expect(res.status).toBe(400)
+      expect(JSON.stringify(res.body)).not.toContain('$')
+    }
+    const local = payload.update({ collection: 'videos', id, data: { kind: { $ne: null } } as never, overrideAccess: true })
+    await expect(local).rejects.toMatchObject({ status: 400 })
+    const v = await video(id)
+    expect(v).toMatchObject({ kind: 'care', shown: true })
+    expect(v.locked ?? false).toBe(false)
+  })
+
   it('a row carries the person’s choice and the topic state', async () => {
     const row = (await listOf(curator, 'reviewed')).rows.find((r: Doc) => r.id === ids.new1)
     expect(row).toMatchObject({ choice: 'hide', creator: 'Made-up rules A' })

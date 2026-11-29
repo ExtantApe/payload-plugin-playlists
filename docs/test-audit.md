@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-29: saving a kind in the review queues
+
+- **Promises:** a curator who saves a kind the site doesn't show hides the video, recorded as their Always hide and listed under Reviewed, and a signed-out visitor no longer reads it; a channel rule's reason and a person's Always show are kept; a choice sent in the same write wins; saving a kind takes the claim, so a second curator gets a 409 on the choice and the kind, while the same kind sent back, an admin and the claim's holder pass; a select value that isn't text is refused with a 400 over REST and the Local API, with nothing changed; the component says when a saved kind hid the video or left it shown, moves a newly hidden video off New, and says something when Save kind is pressed with nothing changed.
+- **Added:** 4 tests in `test/reviewQueues.test.ts` and 3 in `test/client/admin.test.tsx`.
+- **Seen to fail:** without the hook that hides on a kind, 2 queue tests failed; without the kind in the claim check, 1 failed; without the select check, 1 failed; with the component from before, the 3 component tests failed. Each change was put back.
+- **Skipped, with why:** the topic pages lock, which `test/reviewQueues.test.ts` already checks (`locked: true` after a yes) and which is now documented; relationship and other single-value fields holding objects, outside this change.
+- **Not tested:** the admin view in a browser or with a screen reader, GraphQL, the SQL adapters.
+
 ## 2026-11-29: the review queues
 
 - **Promises:** each tab lists what its hint says; a curator sees only their own sites' videos and is refused another site's; signed out and members are refused on every queue; the counts match the lists with the same filters; the creator and kind filters narrow the list, and another site's creator or an unknown kind can't widen it; there is no Topic pages queue without `topics`; an inline show, hide or kind edit takes the claim, locks the video and is refused for another site's curator; a second curator can't undo the first's decision; the component sends each tab's request in the right shape and keeps the row where it should.

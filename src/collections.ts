@@ -526,6 +526,26 @@ const personEdits: CollectionBeforeChangeHook = ({ data, originalDoc, req, conte
   return data
 }
 
+/**
+ * A person who gives a video a kind the site doesn't show hides it, the same as the sync would: it no longer passes
+ * the rules, its reason says the kind, and, unless a person already chose, the change is recorded as an "Always hide"
+ * choice. The choice keeps the curator's intent on the record: the video is locked by the edit, so without it the
+ * video would be hidden by nothing a person can see, and it stays in the Reviewed queue. A choice to always show still
+ * wins. A kind the site shows doesn't show a hidden video; showing it does.
+ */
+const kindHides =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  ({ data, originalDoc, req, context }) => {
+    if (!req.user || isSync(context) || !('kind' in data)) return data
+    const kind = data.kind ?? null
+    if (kind === (originalDoc?.kind ?? null) || (typeof kind === 'string' && o.shownKinds.includes(kind))) return data
+    data.passedRules = false
+    if (!String(originalDoc?.hiddenReason ?? '').startsWith('Rule')) data.hiddenReason = typeof kind === 'string' ? `Type: ${kind}` : 'Not classified yet'
+    const choice = 'choice' in data ? (data.choice ?? null) : (originalDoc?.choice ?? null)
+    if (choice === null) data.choice = 'hide'
+    return data
+  }
+
 /** The video's curation follows its creator (and channel); a new video or a moved one is judged here, on every write. */
 const curationFromCreator =
   (o: ResolvedOptions): CollectionBeforeChangeHook =>
@@ -580,14 +600,16 @@ async function sessionOf(req: { transactionID?: unknown; payload: { db: unknown 
 
 /**
  * A curator's choice holds: a curator who isn't the one who decided can't change it. A person's first decision on a
- * video takes the claim with one atomic update, so two curators at once can't both decide; the second gets a 409.
+ * video (a choice, or a new kind) takes the claim with one atomic update, so two curators at once can't both decide;
+ * the second gets a 409.
  * Admins and the site's editors can always change it. A person's write never sets the claim itself (`videoSyncState`).
  */
 const claimGuard =
   (o: ResolvedOptions): CollectionBeforeChangeHook =>
   async ({ data, originalDoc, operation, req, context }) => {
     if (operation !== 'update' || !req.user || isSync(context)) return data
-    const changing = 'choice' in data && (data.choice ?? null) !== (originalDoc?.choice ?? null)
+    // A choice or a kind: both are a person's decision about the video, so both take the claim.
+    const changing = ('choice' in data && (data.choice ?? null) !== (originalDoc?.choice ?? null)) || ('kind' in data && (data.kind ?? null) !== (originalDoc?.kind ?? null))
     if (!changing) return data
     if (await isAdmin(o, req)) return data
     if (holds(o, await editSites(o, req), o.scope.field ? originalDoc?.[o.scope.field] : null)) return data
@@ -728,7 +750,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), personEdits, kindHides(o), claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],

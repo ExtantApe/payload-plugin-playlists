@@ -107,7 +107,7 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
    * change is a plain update with the person's own access, which takes the claim, locks the video against the sync and
    * counts as a person's decision. `stays` keeps the row on the list (the Reviewed queue, or a new kind).
    */
-  const save = async (row: ReviewQueueRow, data: Record<string, unknown>, said: string, stays = false) => {
+  const save = async (row: ReviewQueueRow, data: Record<string, unknown>, said: string, stays = false, after?: (doc: { choice?: unknown; shown?: unknown }) => { said: string; stays: boolean }) => {
     if (running.current) return
     running.current = true
     setBusy(row.id)
@@ -121,16 +121,20 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       })
-      const body = (await res.json().catch(() => null)) as { errors?: { message?: string }[] } | null
+      const body = (await res.json().catch(() => null)) as { errors?: { message?: string }[]; doc?: { choice?: unknown; shown?: unknown } } | null
       if (!res.ok) {
         const why = WHY[res.status] ?? body?.errors?.[0]?.message ?? 'Try again in a minute.'
         setStatus('')
         setProblem(labels?.failed ? labels.failed(row.title, why) : `Not saved: ${row.title}. ${why}`)
         return
       }
-      setStatus(said)
-      if (stays) {
-        setRows((list) => list.map((r) => (r.id === row.id ? { ...r, ...(typeof data.choice === 'string' ? { choice: data.choice } : {}), ...(typeof data.kind === 'string' ? { kind: data.kind } : {}) } : r)))
+      // What the server saved decides what is said: a kind the site doesn't show also hides the video.
+      const doc = body?.doc && typeof body.doc === 'object' ? body.doc : {}
+      const outcome = after ? after(doc) : { said, stays }
+      const choice = typeof data.choice === 'string' ? data.choice : doc.choice === 'show' || doc.choice === 'hide' ? doc.choice : undefined
+      setStatus(outcome.said)
+      if (outcome.stays) {
+        setRows((list) => list.map((r) => (r.id === row.id ? { ...r, ...(choice ? { choice } : {}), ...(typeof data.kind === 'string' ? { kind: data.kind } : {}) } : r)))
         return
       }
       const at = rows.findIndex((r) => r.id === row.id)
@@ -240,8 +244,19 @@ export function ReviewQueue({ rows: initial, total: initialTotal, api, collectio
                           ))}
                         </select>
                         <button type="button" data-kind-save className="btn btn--style-secondary btn--size-medium" style={{ ...TARGET, margin: 0 }} aria-label={`${labels?.saveKind ?? 'Save kind'}: ${row.title}`} aria-disabled={busy !== null} onClick={() => {
-                          const kind = kindDraft.current[row.id]
-                          if (kind && kind !== row.kind) void save(row, { kind }, `Kind ${kindLabel(kind)}: ${row.title}. Saved.`, true)
+                          const kind = kindDraft.current[row.id] ?? row.kind
+                          if (!kind || kind === row.kind) {
+                            setProblem('')
+                            setStatus(kind ? `Kind ${kindLabel(kind)} is already set: ${row.title}. Nothing to save.` : `Choose a kind first: ${row.title}. Nothing to save.`)
+                            return
+                          }
+                          const label = kindLabel(kind)
+                          void save(row, { kind }, '', true, (doc) => {
+                            // Newly hidden by the kind: it's now an Always hide, so it moves to Reviewed.
+                            if (doc.choice === 'hide' && row.choice !== 'hide') return { said: `Kind ${label}: ${row.title}. Saved and hidden, because the site doesn’t show ${label} videos.${queue === 'reviewed' ? '' : ' It’s now under Reviewed.'}`, stays: queue === 'reviewed' }
+                            if (doc.shown === true && doc.choice === 'show') return { said: `Kind ${label}: ${row.title}. Saved. Still shown, because a person chose Always show.`, stays: true }
+                            return { said: `Kind ${label}: ${row.title}. Saved.`, stays: true }
+                          })
                         }}>
                           {labels?.saveKind ?? 'Save kind'}
                         </button>

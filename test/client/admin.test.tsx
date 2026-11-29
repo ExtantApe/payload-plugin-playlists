@@ -159,6 +159,36 @@ describe('ReviewQueue on the other tabs', () => {
     expect(screen.getByRole('article', { name: 'Made-up video 1' })).toBeTruthy()
   })
 
+  it('New: a kind the site doesn’t show is said as hidden, and the video leaves New for Reviewed', async () => {
+    const fetcher = vi.fn(async () => answer(200, { doc: { id: 'id1', kind: 'vlog', choice: 'hide', shown: false } }))
+    render(<ReviewQueue queue="new" rows={[row(1), row(2)]} total={2} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Vlog', value: 'vlog' }]} fetcher={fetcher as never} />)
+    fireEvent.change(screen.getAllByLabelText('Kind')[0]!, { target: { value: 'vlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kind Vlog: Made-up video 1. Saved and hidden, because the site doesn’t show Vlog videos. It’s now under Reviewed.'))
+    expect(call(fetcher)).toMatchObject({ method: 'PATCH', body: { kind: 'vlog' } })
+    expect(screen.queryByRole('article', { name: 'Made-up video 1' })).toBeNull()
+    expect(screen.getByText('1 video is shown by the rules, not yet looked at by a person.')).toBeTruthy()
+  })
+
+  it('Reviewed: a hidden kind on an Always show video says it is still shown, and the row keeps its decision', async () => {
+    const fetcher = vi.fn(async () => answer(200, { doc: { id: 'id1', kind: 'vlog', choice: 'show', shown: true } }))
+    render(<ReviewQueue queue="reviewed" rows={[row(1, { choice: 'show' })]} total={1} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }, { label: 'Vlog', value: 'vlog' }]} fetcher={fetcher as never} />)
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'vlog' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 1' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Kind Vlog: Made-up video 1. Saved. Still shown, because a person chose Always show.'))
+    expect(screen.getByRole('button', { name: 'Always show: Made-up video 1' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('Save kind with nothing changed says so in the live region and sends nothing', async () => {
+    const fetcher = ok()
+    render(<ReviewQueue queue="new" rows={[row(1), row(2, { kind: null })]} total={2} api="/api" collection="videos" kinds={[{ label: 'Care', value: 'care' }]} fetcher={fetcher as never} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 1' }))
+    expect(screen.getByRole('status').textContent).toBe('Kind Care is already set: Made-up video 1. Nothing to save.')
+    fireEvent.click(screen.getByRole('button', { name: 'Save kind: Made-up video 2' }))
+    expect(screen.getByRole('status').textContent).toBe('Choose a kind first: Made-up video 2. Nothing to save.')
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it('Reviewed: the decision shows as a pressed button, a change is saved and the video stays', async () => {
     const fetcher = ok()
     render(<ReviewQueue queue="reviewed" rows={[row(1, { choice: 'hide' })]} total={1} api="/api" collection="videos" fetcher={fetcher as never} />)
