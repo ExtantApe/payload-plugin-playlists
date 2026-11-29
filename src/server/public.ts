@@ -3,6 +3,7 @@ import type { PayloadRequest, Where } from 'payload'
 import { idOf } from '../access.js'
 import { topicNames } from '../collections.js'
 import { isVideoId, youtubeImage } from '../ids.js'
+import { SHORT_NAME_MAX } from '../names.js'
 import type { Option, ResolvedOptions } from '../types.js'
 import { PageError, serve, whole, type Result } from './result.js'
 
@@ -19,6 +20,8 @@ import { PageError, serve, whole, type Result } from './result.js'
 export type CreatorCard = {
   id: string
   name: string
+  /** The curators' short name for tight spaces, or null. Show it with `creatorDisplayName`. */
+  shortName: string | null
   slug: string
   bio: string | null
   avatar: string | null
@@ -38,7 +41,7 @@ export type VideoCard = {
   kindLabel: string | null
   /** From YouTube; `false` means the page links out instead of embedding. */
   embeddable: boolean | null
-  creator: { id: string; name: string; slug: string } | null
+  creator: { id: string; name: string; shortName: string | null; slug: string } | null
 }
 export type VideoList = { videos: VideoCard[]; page: number; pages: number; total: number }
 export type CreatorListData = { creators: CreatorCard[] }
@@ -56,6 +59,7 @@ export function visitorOf(req: PayloadRequest): PayloadRequest {
 
 type Doc = Record<string, unknown>
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+const shortNameOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, SHORT_NAME_MAX) : null)
 const httpLink = (v: unknown): string | null => {
   try {
     const u = new URL(String(v ?? ''))
@@ -69,6 +73,7 @@ function creatorCard(c: Doc): CreatorCard {
   return {
     id: String(c.id),
     name: String(c.name ?? ''),
+    shortName: shortNameOf(c.shortName),
     slug: String(c.slug ?? ''),
     bio: str(c.bio),
     avatar: youtubeImage(str(c.avatar)),
@@ -90,7 +95,7 @@ function videoCard(o: ResolvedOptions, v: Doc): VideoCard {
     kind,
     kindLabel: kind ? (o.kinds.find((k) => k.value === kind)?.label ?? null) : null,
     embeddable: typeof v.embeddable === 'boolean' ? v.embeddable : null,
-    creator: c && c.name ? { id: String(c.id), name: String(c.name), slug: String(c.slug ?? '') } : null,
+    creator: c && c.name ? { id: String(c.id), name: String(c.name), shortName: shortNameOf(c.shortName), slug: String(c.slug ?? '') } : null,
   }
 }
 
@@ -107,7 +112,7 @@ async function orNothing<T extends { docs: unknown[] }>(read: Promise<T>): Promi
   }
 }
 
-const CREATOR_SELECT = { name: true, slug: true, bio: true, avatar: true, website: true, channels: true }
+const CREATOR_SELECT = { name: true, shortName: true, slug: true, bio: true, avatar: true, website: true, channels: true }
 const videoSelect = (o: ResolvedOptions, full = false) => ({
   title: true,
   youtubeId: true,
@@ -132,7 +137,7 @@ async function videosWhere(o: ResolvedOptions, visitor: PayloadRequest, where: W
     overrideAccess: false,
     req: visitor,
     select: videoSelect(o) as never,
-    populate: { [o.collections.creators]: { name: true, slug: true } } as never,
+    populate: { [o.collections.creators]: { name: true, shortName: true, slug: true } } as never,
   }))
   return { videos: (r.docs as unknown as Doc[]).map((v) => videoCard(o, v)), page: r.page ?? page, pages: r.totalPages, total: r.totalDocs }
 }
@@ -193,7 +198,7 @@ export function getVideo(req: PayloadRequest, input: { youtubeId?: unknown }): P
       overrideAccess: false,
       req: visitor,
       select: videoSelect(o, true) as never,
-      populate: { [o.collections.creators]: { name: true, slug: true }, ...(o.topics ? { [o.topics.relationTo]: {} } : {}) } as never,
+      populate: { [o.collections.creators]: { name: true, shortName: true, slug: true }, ...(o.topics ? { [o.topics.relationTo]: {} } : {}) } as never,
     }))
     const v = docs[0] as unknown as Doc | undefined
     if (!v) throw new PageError('notFound')
