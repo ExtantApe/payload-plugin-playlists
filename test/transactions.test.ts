@@ -29,11 +29,13 @@ const rows: Record<string, Record<string, unknown>[]> = {
 
 let finds: Args[]
 let counts: Args[]
+let distincts: Args[]
 let updates: Args[]
 let req: PayloadRequest
 beforeEach(() => {
   finds = []
   counts = []
+  distincts = []
   updates = []
   const payload = {
     config,
@@ -47,6 +49,11 @@ beforeEach(() => {
     count: async (args: Args) => {
       counts.push(args)
       return { totalDocs: (rows[args.collection] ?? []).length }
+    },
+    // Which creators have a video: one grouped read, written down apart from the finds.
+    findDistinct: async (args: Args) => {
+      distincts.push(args)
+      return { values: (rows[args.collection] ?? []).map((v) => ({ creator: (v.creator as { id: string }).id })) }
     },
     update: async (args: Args) => {
       updates.push(args)
@@ -93,11 +100,19 @@ describe('finds that can run inside a request’s transaction don’t paginate',
   })
 
   it('the creator list sends no count; the video grid is the only read that pages', async () => {
-    expect(await listCreators(req)).toMatchObject({ creators: [{ name: 'Made-up Alpha' }, { name: 'Made-up Zulu' }] })
+    // Zulu has no video showing, so only Alpha is listed.
+    const list = (await listCreators(req)) as { creators: { name: string }[] }
+    expect(list.creators.map((c) => c.name)).toEqual(['Made-up Alpha'])
     let split = inTransaction()
     expect(finds).toHaveLength(1)
     expect(split.paged).toEqual([])
     expectUnpaginated(split.rest)
+    // The read of which creators have a video: one query as the visitor, with no limit and so no count beside it.
+    expect(distincts).toHaveLength(1)
+    expect(distincts[0]).toMatchObject({ collection: 'videos', field: 'creator', limit: 0, overrideAccess: false })
+    expect(distincts[0]!.req!.transactionID).toBe(TRANSACTION)
+    expect((distincts[0]!.req as { user?: unknown }).user).toBeNull()
+    expect('page' in distincts[0]!).toBe(false)
 
     finds = []
     expect(await listVideos(req, { page: 1 })).toMatchObject({ total: 1, page: 1, pages: 1 })

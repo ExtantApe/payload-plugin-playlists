@@ -34,6 +34,7 @@ export const TEXT = {
   by: 'By',
   published: 'Published',
   length: 'Length',
+  comingSoon: 'Coming soon',
 } as const
 export type PageText = { [K in keyof typeof TEXT]: string }
 
@@ -194,6 +195,7 @@ function CreatorSummary({ creator, slots, link }: { creator: CreatorCard; slots:
             </a>
           </h2>
         ) : null}
+        {creator.comingSoon ? <Badge>{t.comingSoon}</Badge> : null}
       </div>
       {creator.bio ? <p>{creator.bio}</p> : null}
       {creator.website || creator.channels.some((c) => c.channelId) ? (

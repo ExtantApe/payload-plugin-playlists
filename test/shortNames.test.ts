@@ -228,7 +228,8 @@ describe('what the public reads', () => {
 
   it('a stored short name that got past the field some other way is trimmed and cut before it reaches a page', async () => {
     const id = await mkCreator('raw')
-    await (payload.db as any).collections.creators.updateOne({ _id: id }, { $set: { shortName: `  ${'y'.repeat(SHORT_NAME_MAX + 20)}` } }) // eslint-disable-line @typescript-eslint/no-explicit-any
+    // Marked Coming soon so the creator, who has no videos, stays on the list.
+    await (payload.db as any).collections.creators.updateOne({ _id: id }, { $set: { shortName: `  ${'y'.repeat(SHORT_NAME_MAX + 20)}`, comingSoon: true } }) // eslint-disable-line @typescript-eslint/no-explicit-any
     const card = ((await listCreators(await reqOf(null, 'A'))) as Doc).creators.find((c: Doc) => c.id === id)
     expect(card.shortName).toBe('y'.repeat(SHORT_NAME_MAX))
     await (payload.db as any).collections.creators.collection.updateOne({ _id: (await stored(id))._id }, { $set: { shortName: { made: 'up' } } }) // eslint-disable-line @typescript-eslint/no-explicit-any
