@@ -77,6 +77,9 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   if (!(Number.isInteger(descriptionChars) && descriptionChars >= 0)) fail('`classifyDescriptionChars` must be a whole number, 0 or more.')
   const adminReviewPath = options.admin === false ? '' : (options.admin?.reviewPath ?? '/playlists-review')
   if (options.admin !== false && !/^\/[\w-]+(\/[\w-]+)*$/.test(adminReviewPath)) fail('`admin.reviewPath` must be a path under the admin route, such as "/watch-review".')
+  if (options.listing !== undefined && (!options.listing || typeof options.listing !== 'object')) fail('`listing` must be an object such as { hideEmpty: false }, or left out.')
+  const hideEmpty = options.listing?.hideEmpty === undefined ? true : options.listing.hideEmpty
+  if (typeof hideEmpty !== 'boolean') fail('`listing.hideEmpty` must be true or false.')
   if (yt.fetch !== undefined && !isFn(yt.fetch)) fail('`youtube.fetch` must be a function, or left out.')
   if (options.overrides !== undefined) {
     for (const [k, fn] of Object.entries(options.overrides)) {
@@ -110,6 +113,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     videosDefault,
     descriptionChars,
     adminReviewPath,
+    hideEmpty,
     titleRules: { enabled: tr?.enabled !== false },
   }
 }

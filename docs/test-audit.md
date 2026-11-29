@@ -2,6 +2,21 @@
 
 Newest first.
 
+## 2026-11-29: the rule log after the title rules fixes
+
+- **Promises:** a person's show by pattern stays shown, and in the answer, when its rule log line can't be written; everything in the title rules entry below still holds with the log in place.
+- **Added** (`test/titleRules.test.ts`, 1 test, now 37 in the file).
+- **Seen to fail:** writing the line inside the show's own error handling failed it, and was put back.
+- **Not tested:** a real admin's list view of the log, the SQL adapters.
+
+## 2026-11-29: saving title rules as a curator, and the matches route
+
+- **Promises:** a curator who isn't an editor saves a title rule through the route, and still can't write `titleRules` another way (REST, the Local API, a context named like the save); a change made between the check and the write stays; saves at the same moment each get a 200 or a 409, never a 500, and every saved rule is kept; a pattern has at least 3 characters besides `*` and spaces; with title rules off the public doesn't see videos a rule showed; malformed IDs are a 400 or 404; a failed write on one video still answers with the others kept; the same curator's two requests at once never call their own claim another curator's; a sync that judges a video again keeps the pattern a person showed it with.
+- **Added** (`test/titleRules.test.ts`, 11 tests, now 32).
+- **Seen to fail:** removing the guard exception, building the rows from the earlier read, dropping the retry, ignoring the option in the read rule, dropping the ID check, the sync clearing the pattern, and letting one failure stop the answer each failed at least one of them, and were put back.
+- **Skipped, with why:** GraphQL, because the mark is a symbol key and no GraphQL argument can become one; hosts without transactions, because the harness runs a replica set.
+- **Not tested:** a real admin, a real curator, a host without MongoDB transactions.
+
 ## 2026-11-29: title patterns and title rules
 
 - **Promises:** pattern limits and normalization; plain string search that stays fast; the preview's list and counts; a pattern never lifts a channel rule, a person's choice, a person's edit, a gone or a feed-only video; every chosen ID belongs to the creator; the check runs again at write time; another curator's claim holds; the stamp can't be forged; one rule per pattern, at most 50; `titleRules` read by the site's staff only and not filterable by the public; a person can't write `ruleShown` or `shownByRule`; the sync's step and what it never does; every route's refusals; the option off; a bad option refuses startup.
@@ -10,6 +25,31 @@ Newest first.
 - **Seen to fail (rule log):** reads open to any reader, and no line for a person's show, each failed a test and were put back.
 - **Skipped:** the category filter (section 6 isn't built).
 - **Not tested:** a real admin, a real curator, the SQL adapters.
+
+## 2026-11-29: coming soon and empty creators
+
+- **Promises:** the creator list leaves out a creator with no video a visitor can see; a marked creator is listed while empty with the mark; public answers hide the mark once a video shows, with the stored value unchanged, and show it again if the video is hidden; hidden, gone, feed-only and waiting videos never count, and neither do an unlisted or asked-out creator's or another site's; the list is the same for every role; a creator's page answers when empty; a site's curators, editors and admins set the mark; a curator changes nothing else on a creator, and inside `shows` only the mark on rows already there; another site's staff, a member and a signed-out visitor are refused; an override can't open it; the public reads both marks on their own site only; `listing.hideEmpty` takes only `true` or `false`.
+- **Added** (`test/comingSoon.test.ts`, 15 tests): the list on two sites with full, empty, marked, hidden-only, waiting-only, unlisted and asked-out creators, and a video stored on the wrong site; the same answer for five kinds of signed-in person; the mark dropping and returning; a waiting video counting after a curator's yes over REST; `getCreator` for marked, unmarked, full, past-the-last-page, unlisted and other-site creators; each role setting the mark over REST and the Local API; four refused writers on three sites, for the creator's mark and the row's; ten other creator fields each refused for a curator, with a channel row changed under its own id, and the stored record compared before and after; a curator's create and delete; the sync's fields; eight refused changes to `shows` (rename, another playlist, another display, a row dropped, all dropped, reordered, added, sent without its id) and an editor's change passing; the public REST read and filter; the option's values and a second site setup with `hideEmpty: false`.
+- **Added** (`test/client/pages.test.tsx`, 2 tests): the words on a card outside the link and heading, and on a creator's page with the site's own wording.
+- **Changed:** `test/pages.test.ts` expects `comingSoon` among a creator card's keys. `test/transactions.test.ts` gives its made-up Payload a `findDistinct`, expects the empty creator off the list, and checks the grouped read is one query as the visitor with no limit and the request's transaction.
+- **Seen to fail:** six one-line changes, each put back afterward. Counting with access off failed the hidden videos test. A mark that ignores the count, and a list that ignores the option, failed the list tests. Skipping the row comparison failed the shows test. The old comparison by id failed the channel row case. No check on the option failed its test.
+- **Skipped, with why:** the exact `true` rule for the update check, because `creators` now uses the same `curateAccess` that `videos` does and `test/security.test.ts` covers it there; a per-show count, because videos aren't tied to shows until section 3; `scripts/mutate.py` has no new entries.
+- **Added** (`test/curatorGuard.test.ts`, 7 tests): a curator's change to `createdAt` and to `_order`, one test per key on creators and one per key on videos, each refused over REST and the Local API with the stored value unchanged; `POST /api/reorder` by a curator refused with nothing moved, and by a site editor still working; the stored `createdAt` and `_order` sent back unchanged still saving. Seen to fail: with `createdAt` and `_order` back in the keys a curator's comparison skips, five of the seven failed; put back.
+- **Changed:** the first curator test also expects `CREATOR_CURATOR_FIELDS` to be `['shortName', 'comingSoon']` and `CREATOR_CURATOR_ROW_FIELDS` `{ shows: ['comingSoon'] }`, the lists shared with the short names change. The admin description and README now say public answers hide the mark once a video shows and the stored value stays; the existing test already checks the stored value.
+- **Not tested:** a real admin, a browser, a screen reader, GraphQL, the SQL adapters' `findDistinct`, a very long creator list.
+
+## 2026-11-29: short creator names
+
+- **Promises:** `shortName` takes text of at most 40 characters, trimmed, with a blank stored as none; a site's curators, editors and admins set it; a curator changes no other creator field and can't add or delete a creator; another site's staff, a member and a signed-out visitor are refused; an override can't open it; the public reads it and filters on it for listed creators of their own site only; the four public server functions answer it, the same for staff as for a visitor; cards and bylines show the short name with the full name as hover text and as the accessible name.
+- **Added** (`test/shortNames.test.ts`, 14 tests): the two helpers; 40 and 41 characters over REST and the Local API, for a person and for server code, on update and create; trimming and blanks; a value that isn't text (an object with a `$` key, a list, an object); each of the three roles setting it; a curator sending the whole record back as the admin does; 14 other creator fields each refused for a curator, alone and beside a short name, with the stored record compared before and after; a curator's create and delete; five refusals (another site's curator and editor, a member, a visitor, a visitor with no site) over REST and the Local API, and a bulk update; an override returning `true` for update; public reads and filters, with an unlisted creator's and another site's short names answering nothing; the server functions for a visitor, a member, a curator, an editor, an admin and another site's editor; a stored value that got past the field.
+- **Added** (`test/client/pages.test.tsx`, 4 tests): a card and both bylines with a short name (seen text, `title`, accessible name, the 44 pixel target), the creator page's heading, and plain text when there is no short name, a blank one or one equal to the name.
+- **Changed:** `test/pages.test.ts` expects `shortName` among a creator card's keys.
+- **Added after review of the sister change:** a curator changing a channel or show row under the id it keeps (four cases, over REST and the Local API). The guard used to match list rows by id alone, so these passed; it now compares field by field, on creators and videos.
+- **Seen to fail:** five one-line changes to `src/collections.ts`, each put back afterward. The old comparison by id failed the rows test. A curator allowed any field failed the 14 fields test. No `maxLength` failed the 41 characters test. No trim hook failed the trimming test. `shortName` added to the internal fields failed the three public read tests.
+- **Skipped, with why:** the exact `true` rule for the update check, because `creators` now uses the same `curateAccess` that `videos` does and `test/security.test.ts` covers it there; the sync leaving a short name alone, because the sync's creator update names its fields and this isn't one; `scripts/mutate.py` has no new entries.
+- **Added** (`test/curatorGuard.test.ts`, 7 tests): a curator's change to `createdAt` and to `_order`, one test per key on creators and one per key on videos, each refused over REST and the Local API with the stored value unchanged; `POST /api/reorder` by a curator refused with nothing moved, and by a site editor still working; the stored `createdAt` and `_order` sent back unchanged still saving, on a creator and beside a review change on a video. Seen to fail: with `createdAt` and `_order` back in the keys a curator's comparison skips, five of the seven failed; put back.
+- **Changed:** the `CREATOR_CURATOR_FIELDS` test expects `['shortName', 'comingSoon']` and `CREATOR_CURATOR_ROW_FIELDS` `{ shows: ['comingSoon'] }`, the lists shared with the Coming soon change.
+- **Not tested:** the field in a real admin, a screen reader, a browser, GraphQL.
 
 ## 2026-11-28: a test database that fails to start
 

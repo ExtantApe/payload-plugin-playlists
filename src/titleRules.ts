@@ -1,7 +1,7 @@
-import { APIError, Forbidden, NotFound, type Payload, type PayloadRequest } from 'payload'
+import { APIError, Forbidden, isolateObjectProperty, isValidID, NotFound, type Payload, type PayloadRequest } from 'payload'
 
 import { curateSites, holds, idOf, isAdmin } from './access.js'
-import { liftProblem, MAX_TITLE_RULES, ownContext, TITLE_MATCH, type TitleMatchContext } from './collections.js'
+import { liftProblem, TITLE_MATCH, TITLE_RULE_SAVE, type TitleMatchContext, type TitleRuleSave } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
 import { logRuleUse } from './ruleLog.js'
 import { optionsOf } from './sync.js'
@@ -39,7 +39,7 @@ async function creatorFor(o: ResolvedOptions, payload: Payload, req: PayloadRequ
   const admin = await isAdmin(o, req)
   const sites = admin ? [] : await curateSites(o, req)
   if (!admin && !sites.length) throw new Forbidden(req.t)
-  const creator = typeof id === 'string' && id ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as CreatorDoc | null) : null
+  const creator = typeof id === 'string' && id && validId(payload, o.collections.creators, id) ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as CreatorDoc | null) : null
   if (!creator) throw new NotFound(req.t)
   if (!admin && !holds(o, sites, o.scope.field ? creator[o.scope.field] : null)) throw new NotFound(req.t)
   return creator
@@ -67,6 +67,24 @@ async function hiddenVideos(o: ResolvedOptions, payload: Payload, creator: Creat
     select: { title: true, publishedAt: true, hiddenReason: true, choice: true, locked: true, shown: true, source: true, unavailable: true, creator: true, ...(field ? { [field]: true } : {}) } as never,
   })
   return (docs as unknown as Candidate[]).map((d) => ({ ...d, id: String(d.id) }))
+}
+
+/** Whether `id` has the form of a record ID for the collection, so a lookup with it can't fail on its form. */
+function validId(payload: Payload, slug: string, id: string): boolean {
+  const custom = (payload.collections?.[slug] as { customIDType?: 'number' | 'text' } | undefined)?.customIDType
+  const db = payload.db as { name?: string; defaultIDType?: 'number' | 'text' }
+  const type = custom ?? (db.name === 'mongoose' ? 'ObjectID' : (db.defaultIDType ?? 'text'))
+  if (type === 'number') return /^\d{1,15}$/.test(id)
+  return isValidID(id, type)
+}
+
+/** Why a video another write decided at the same moment wasn't shown: the person's own other request, or someone else. */
+async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: string | null): Promise<string> {
+  const v = (await payload.findByID({ collection: o.collections.videos, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as { claim?: string | null; choice?: string | null } | null
+  const owner = typeof v?.claim === 'string' && v.claim ? v.claim.split(':')[0] : null
+  if (owner && owner === me) return v?.choice === 'show' ? 'Already shown.' : 'You already decided on it.'
+  if (owner) return 'Another curator holds it.'
+  return 'It changed while saving. Try again.'
 }
 
 /** POST /api/<creators>/:id/title-matches with `{ "pattern": "…" }`. */
@@ -107,6 +125,7 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
   if (!Array.isArray(args.ids) || !args.ids.length || args.ids.length > PREVIEW_LIMIT || !args.ids.every((x) => typeof x === 'string' && x.length > 0 && x.length < 100))
     throw bad(`Send the IDs to show: 1 to ${PREVIEW_LIMIT} video IDs.`)
   const ids = [...new Set(args.ids as string[])]
+  if (!ids.every((id) => validId(payload, o.collections.videos, id))) throw bad('Every video must be one of this creator’s. Nothing was shown.')
   let rule: string | null = null
   if (args.rule !== undefined && args.rule !== null) {
     const saved = (creator.titleRules ?? []).find((r) => r.id && r.id === args.rule)
@@ -119,34 +138,75 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
   const at = new Date().toISOString()
   const context: TitleMatchContext = { creator: String(creator.id), site: field ? creator[field] : null, pattern: clean, rule, at, match }
   const result: ShowMatchesResult = { pattern: clean, shown: 0, refused: [] }
+  const me = idOf(req.user)
   for (const id of ids) {
     try {
-      await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: ownContext(req), context: { [TITLE_MATCH]: context }, depth: 0 })
+      await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: ownWrite(req), context: { [TITLE_MATCH]: context }, depth: 0 })
       result.shown++
-      await logRuleUse(payload, { video: id, creator: String(creator.id), pattern: clean, rule, by: 'curator', user: idOf(req.user), req })
     } catch (error) {
-      if (error instanceof NotLiftable) result.refused.push({ id, reason: error.message })
-      else if (error instanceof AlreadyDecided) result.refused.push({ id, reason: 'Another curator holds it.' })
-      else throw error
+      if (error instanceof NotLiftable) {
+        // The same person's other request may have shown it a moment ago.
+        const mine = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me)) === 'Already shown.'
+        result.refused.push({ id, reason: mine ? 'Already shown.' : error.message })
+      }
+      else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me) })
+      else {
+        // Writes already made stay made, and the answer says which ones were not.
+        payload.logger?.error?.({ err: error, msg: `Playlists: showing a title match failed for video ${id}` })
+        result.refused.push({ id, reason: 'It couldn’t be saved. Try again.' })
+      }
+      continue
     }
+    // A log line that can't be written doesn't undo the show; the server's log says so.
+    await logRuleUse(payload, { video: id, creator: String(creator.id), pattern: clean, rule, by: 'curator', user: idOf(req.user), req }).catch((error: unknown) =>
+      payload.logger?.error?.({ err: error, msg: `Playlists: the rule log line for video ${id} couldn’t be written` }),
+    )
   }
   return result
 }
 
-/** POST /api/<creators>/:id/title-rules with `{ "pattern": "…" }`: saves a rule, on, or turns an old one back on. */
+/** How many times a save is tried when another write to the same creator commits at the same moment. */
+const SAVE_ATTEMPTS = 5
+
+/** The database refused a write because another one changed the same record at the same moment. */
+export function isWriteConflict(error: unknown): boolean {
+  const e = error as { code?: number; codeName?: string; errorLabels?: string[]; errorLabelSet?: Set<string>; message?: string } | null
+  if (!e || typeof e !== 'object') return false
+  return e.code === 112 || e.codeName === 'WriteConflict' || Boolean(e.errorLabelSet?.has('TransientTransactionError')) || Boolean(e.errorLabels?.includes('TransientTransactionError')) || /WriteConflict|NoSuchTransaction/i.test(String(e.message ?? ''))
+}
+
+/** A copy of the request for one of the plugin's own writes: its own context, and its own transaction. */
+function ownWrite(req: PayloadRequest): PayloadRequest {
+  const own = isolateObjectProperty(req, ['context', 'transactionID'])
+  delete (own as { transactionID?: unknown }).transactionID
+  return own
+}
+
+/**
+ * POST /api/<creators>/:id/title-rules with `{ "pattern": "…" }`: saves a rule, on, or turns an old one back on.
+ *
+ * The person is checked here; the rows are then built inside the write's own transaction from the creator as stored
+ * at that moment (`titleRuleSave` in the collection), so a rule turned off or added a moment earlier stays as it is.
+ * Only this write may change `titleRules` for a curator who isn't an editor. When another write to the creator commits
+ * at the same moment, the save is tried again, up to five times, and then answered with a 409.
+ */
 export async function saveTitleRule(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown }): Promise<SavedTitleRule> {
   const o = optionsOf(payload)
   const { req } = args
   const creator = await creatorFor(o, payload, req, args.creator)
   const { clean } = matcherOf(args.pattern)
   const key = patternKey(clean)
-  const rows = (creator.titleRules ?? []).map((r) => ({ ...r }))
-  const same = rows.find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
-  if (same) same.enabled = true
-  else if (rows.length >= MAX_TITLE_RULES) throw bad(`A creator can have at most ${MAX_TITLE_RULES} title rules. Turn one off or remove one first.`)
-  else rows.push({ pattern: clean, enabled: true })
-  // Written by the server once the person is checked; the stamp hook takes `addedBy` and `addedAt` from this request.
-  const saved = (await payload.update({ collection: o.collections.creators, id: creator.id, data: { titleRules: rows } as never, overrideAccess: true, user: req.user, req: ownContext(req), depth: 0 })) as unknown as CreatorDoc
-  const rule = (saved.titleRules ?? []).find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)!
-  return { rule: { id: String(rule.id), pattern: String(rule.pattern), enabled: rule.enabled !== false }, added: !same }
+  for (let attempt = 1; ; attempt++) {
+    const save: TitleRuleSave = { pattern: clean }
+    try {
+      const saved = (await payload.update({ collection: o.collections.creators, id: creator.id, data: {} as never, overrideAccess: true, user: req.user, req: ownWrite(req), context: { [TITLE_RULE_SAVE]: save }, depth: 0 })) as unknown as CreatorDoc
+      const rule = (saved.titleRules ?? []).find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
+      if (!rule) throw new APIError('The rule wasn’t saved. Try again.', 409, undefined, true)
+      return { rule: { id: String(rule.id), pattern: String(rule.pattern), enabled: rule.enabled !== false }, added: save.added === true }
+    } catch (error) {
+      if (!isWriteConflict(error)) throw error
+      if (attempt >= SAVE_ATTEMPTS) throw new APIError('Someone else changed this creator at the same moment. Try again.', 409, undefined, true)
+      await new Promise((r) => setTimeout(r, 5 + Math.floor(Math.random() * 20 * attempt)))
+    }
+  }
 }

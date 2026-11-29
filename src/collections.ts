@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { Forbidden, isolateObjectProperty, slugField, type Access, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
-import { generateKeyBetween } from 'payload/shared'
+import { APIError, Forbidden, isolateObjectProperty, slugField, type Access, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
+import { generateKeyBetween, text as validateText } from 'payload/shared'
 
 import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, pathsOf, queryGuard, readCreators, readVideos, sitesFor, staffField, touchesInternal, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, NotLiftable } from './errors.js'
@@ -9,6 +9,7 @@ import { noCopy } from './noCopy.js'
 import { reviewEndpoint, showMatchesEndpoint, syncNowEndpoint, titleMatchesEndpoint, titleRulesEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
+import { SHORT_NAME_MAX } from './names.js'
 import { channelIdOf, computeShown, isVideoId, youtubeImage } from './rules.js'
 import { cleanPattern, patternKey, patternProblem } from './titlePattern.js'
 import type { ResolvedOptions } from './types.js'
@@ -26,6 +27,11 @@ export function curatorFields(o: ResolvedOptions): string[] {
   const t = o.topics
   return ['shown', 'choice', 'kind', 'locked', ...(t ? [t.field ?? 'species', t.stateField ?? 'speciesState'] : [])]
 }
+
+/** The fields a curator may change on a creator of their site; everything else needs an editor. */
+export const CREATOR_CURATOR_FIELDS = ['shortName', 'comingSoon']
+/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
+export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['comingSoon'] }
 
 /**
  * Fields the public never reads, filters or sorts on: only an admin and the record's own site's curators and editors.
@@ -81,6 +87,9 @@ export const topicNames = (o: ResolvedOptions) => ({
   rule: o.topics?.playlistRule ?? 'topic',
 })
 
+/** Spaces at either end are dropped before the length is checked; a blank value is stored as none. */
+const trimmed: FieldHook = ({ value }) => (typeof value === 'string' ? value.trim() || null : value)
+
 const imageOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : youtubeImage(String(value)))
 
 // ---------------------------------------------------------------- shared hooks
@@ -93,14 +102,39 @@ const norm = (v: unknown): unknown => {
   return v
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(norm(a)) === JSON.stringify(norm(b))
-const SYSTEM_KEYS = new Set(['id', '_id', 'createdAt', 'updatedAt', '_order'])
+/**
+ * The same value, field by field, all the way down. A list's rows are compared whole, so a row can't be changed under
+ * an id it keeps. Nothing, an empty text and an empty list count as the same, and a related record matches its id.
+ */
+function sameDeep(a: unknown, b: unknown): boolean {
+  const flat = (v: unknown): unknown => (v instanceof Date ? v.toISOString() : v === undefined || v === '' || (Array.isArray(v) && !v.length) ? null : v)
+  const [x, y] = [flat(a), flat(b)]
+  if (Array.isArray(x) || Array.isArray(y)) return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => sameDeep(v, y[i]))
+  const [p, q] = [x, y].map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null))
+  if (p && q) return [...new Set([...Object.keys(p), ...Object.keys(q)])].every((k) => (k === 'id' ? String(p[k] ?? '') === String(q[k] ?? '') : sameDeep(p[k], q[k])))
+  if (p || q) return idOf(x) === idOf(y)
+  return x === y
+}
+
+/** Whether two lists have the same rows in the same order, leaving the named fields out of the comparison. */
+function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
+  const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
+  return sameDeep(strip(a), strip(b))
+}
+/**
+ * Keys Payload sets on every write, left out of a curator's comparison. `createdAt` and `_order` aren't among them:
+ * a curator who sends either must send the stored value, so a record's age and its place in the list stay with editors.
+ */
+const PAYLOAD_SET_KEYS = new Set(['id', '_id', 'updatedAt'])
 
 /**
  * People only write to their own sites: a new record goes on a site the writer edits, and a record's site never
- * changes except by an admin. Writes without a person (the site's own Local API calls, the sync) aren't checked here;
+ * changes except by an admin. Someone who curates the record's site without editing it changes only the fields in
+ * `curatorMay`, and inside the lists named in `rowFields` only those fields of the rows already there.
+ * Writes without a person (the site's own Local API calls, the sync) aren't checked here;
  * access already covers people.
  */
-function siteGuard(o: ResolvedOptions, role: 'edit' | 'curate'): CollectionBeforeChangeHook {
+function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => string[], rowFields: Record<string, string[]> = {}): CollectionBeforeChangeHook {
   return async ({ data, originalDoc, operation, req, context }) => {
     if (!req.user || isSync(context)) return data
     if (await isAdmin(o, req)) return data
@@ -111,10 +145,17 @@ function siteGuard(o: ResolvedOptions, role: 'edit' | 'curate'): CollectionBefor
       return data
     }
     if (field && field in data && !same(data[field], originalDoc?.[field])) throw new Forbidden(req.t)
-    if (role === 'curate' && !holds(o, editSites, field ? originalDoc?.[field] : null)) {
-      // A curator, not an editor of this site: only the review fields may change.
-      const allowed = new Set(curatorFields(o))
-      for (const [k, v] of Object.entries(data)) if (!allowed.has(k) && !SYSTEM_KEYS.has(k) && k !== field && !same(v, originalDoc?.[k])) throw new Forbidden(req.t)
+    if (!holds(o, editSites, field ? originalDoc?.[field] : null)) {
+      // A curator, not an editor of this site: only the curators' own fields may change.
+      const allowed = new Set(curatorMay(o))
+      for (const [k, v] of Object.entries(data)) {
+        if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
+        // The plugin's own title rule save, built from the stored rows by `titleRuleSave`, and only that write.
+        if (k === 'titleRules' && savingTitleRule(context)) continue
+        const inRows = rowFields[k]
+        if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
+        throw new Forbidden(req.t)
+      }
     }
     return data
   }
@@ -175,6 +216,38 @@ const videoSyncState =
 
 /** At most this many title rules on one creator. */
 export const MAX_TITLE_RULES = 50
+
+/**
+ * Set only by `saveTitleRule`, on a write it makes itself after checking the person. The key is a symbol, so nothing
+ * that arrives as JSON (a REST body, a GraphQL argument, a query string) can carry it.
+ */
+export const TITLE_RULE_SAVE: unique symbol = Symbol('playlistsTitleRuleSave')
+export type TitleRuleSave = { pattern: string; added?: boolean }
+const savingTitleRule = (context: unknown): TitleRuleSave | null => {
+  const v = context && typeof context === 'object' ? (context as Record<symbol, unknown>)[TITLE_RULE_SAVE] : undefined
+  return v && typeof v === 'object' && typeof (v as TitleRuleSave).pattern === 'string' ? (v as TitleRuleSave) : null
+}
+
+/**
+ * The title rule save: the creator's rules are taken from the record as stored inside this write's transaction, and the
+ * pattern is added, or the same pattern turned back on. A change someone
+ * made a moment earlier, such as an editor turning a rule off, is kept. When another write to the creator commits
+ * while this one runs, the database refuses one of them and `saveTitleRule` tries again from the top.
+ */
+const titleRuleSave: CollectionBeforeChangeHook = ({ data, originalDoc, operation, context }) => {
+  const save = savingTitleRule(context)
+  if (!save) return data
+  if (operation !== 'update' || !originalDoc) throw new Error('Playlists: a title rule is saved on a stored creator.')
+  const rows = ((originalDoc.titleRules ?? []) as Record<string, unknown>[]).map((r) => ({ ...r }))
+  const key = patternKey(save.pattern)
+  const same = rows.find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
+  save.added = !same
+  if (same) same.enabled = true
+  else if (rows.length >= MAX_TITLE_RULES) throw new APIError(`A creator can have at most ${MAX_TITLE_RULES} title rules. Turn one off or remove one first.`, 400, undefined, true)
+  else rows.push({ pattern: save.pattern, enabled: true })
+  data.titleRules = rows
+  return data
+}
 
 /**
  * Title rules carry who added them and when, from the request: a row that was already stored keeps its stored values,
@@ -418,12 +491,23 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
-    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'listed', 'videosDefault', 'lastSyncedAt'] },
-    access: { read: readCreators(o), create: createAccess(o), update: editAccess(o), delete: editAccess(o) },
+    admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
+    // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
+    access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
     orderable: true,
     defaultSort: '_order',
     fields: [
       { name: 'name', type: 'text', required: true },
+      {
+        name: 'shortName',
+        label: 'Short name',
+        type: 'text',
+        maxLength: SHORT_NAME_MAX,
+        hooks: { beforeValidate: [trimmed] },
+        // Text only: anything else is refused here, before it can reach the database.
+        validate: ((value: unknown, args: never) => (value === null || value === undefined || typeof value === 'string' ? validateText(value as string, args) : 'A short name is text.')) as never,
+        admin: { description: 'Optional. Cards and bylines show it in place of the full name. The full name stays as hover text and for screen readers.' },
+      },
       slugField({ useAsSlug: 'name' }),
       {
         type: 'row',
@@ -451,6 +535,13 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         type: 'checkbox',
         defaultValue: false,
         admin: { description: 'The creator asked not to be featured: the sync stops and nothing of theirs shows. Only a person can clear it.' },
+      },
+      {
+        name: 'comingSoon',
+        label: 'Coming soon',
+        type: 'checkbox',
+        defaultValue: false,
+        admin: { description: 'Lists this creator before any of their videos are showing, marked Coming soon. Once a video of theirs shows, public answers leave the mark off; the box stays as set until someone clears it.' },
       },
       { name: 'doNotFeatureNote', label: 'Why, and when they asked', type: 'textarea', admin: { condition: (_, s) => Boolean(s?.doNotFeature) } },
       {
@@ -499,6 +590,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
               { name: 'detected', label: 'Found by the sync', type: 'checkbox', admin: { width: '15%', readOnly: true } },
             ],
           },
+          { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet. Stored and readable now; the pages use it once shows have their own entries.' } },
         ],
       },
       { name: 'channels', type: 'array', minRows: 1, fields: channelFields },
@@ -540,7 +632,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     endpoints: [syncNowEndpoint, titleMatchesEndpoint, showMatchesEndpoint, titleRulesEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, 'edit'), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
+      beforeChange: [titleRuleSave, siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -775,7 +867,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, 'curate'), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],
