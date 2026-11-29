@@ -2,6 +2,31 @@
 
 Newest first.
 
+## 2026-11-29: the merged review queues, with suggested kinds and hidden shows
+
+- **Promises:** New and its count list only videos a signed-out visitor can read on that site, by the public read rule (creator listed and not marked not to feature, shown, not unavailable, not an episode of a hidden podcast or show), for a curator on each site and for an admin across sites; listing or unlisting a creator moves their videos in or out of New; a curator who saves a suggested kind leaves the video as the sync would (hidden, no choice, `Suggested: <kind>`, no claim), listed under Waiting for every curator of the site, and another curator's yes shows it; a choice already made, or sent in the same write, is kept; a rule's reason is kept; the holder's own claim is let go, and another holder's claim or decision still answers 409; a video moved from suggested to a shown or hidden kind and back never becomes public without a person's yes; a bulk update behaves the same as a single one; the component says a suggested-kind save is hidden and waiting, and never says a hidden New video is still shown.
+- **Added:** `test/reviewQueuesPublic.test.ts` (11 tests, Local API and REST, sites A and B, an unlisted creator, one marked not to feature, a hidden show and a site B show) and 2 component tests in `test/client/admin.test.tsx`.
+- **Seen to fail:** on the merged tree before this change, 9 of the 11 queue tests failed; the 2 that passed check behavior that already held. The 2 component tests weren't run without the change.
+- **Skipped, with why:** the existing 14 tests in `test/reviewQueues.test.ts` still cover sites apart, refusals for signed-out visitors and members, filters and the Reviewed tab, so they weren't repeated; the hidden-show rule itself is covered by the podcasts and shows entries below.
+- **Gap noted:** a shown video the public can't read (unlisted creator, not to feature, hidden show, or another site's possibly hidden show in an admin's view) is in no tab; it's found in the Videos list. A video given a shown kind after a suggested one stays hidden and claimed and is in no tab, as main already does for hidden videos given a shown kind.
+- **Not tested:** the admin view in a browser or with a screen reader, GraphQL, the SQL adapters, other Payload versions, a live site.
+
+## 2026-11-29: saving a kind in the review queues
+
+- **Promises:** a curator who saves a kind the site doesn't show hides the video, recorded as their Always hide and listed under Reviewed, and a signed-out visitor no longer reads it; a channel rule's reason and a person's Always show are kept; a choice sent in the same write wins; saving a kind takes the claim, so a second curator gets a 409 on the choice and the kind, while the same kind sent back, an admin and the claim's holder pass; a select value that isn't text is refused with a 400 over REST and the Local API, with nothing changed; the component says when a saved kind hid the video or left it shown, moves a newly hidden video off New, and says something when Save kind is pressed with nothing changed.
+- **Added:** 4 tests in `test/reviewQueues.test.ts` and 3 in `test/client/admin.test.tsx`.
+- **Seen to fail:** without the hook that hides on a kind, 2 queue tests failed; without the kind in the claim check, 1 failed; without the select check, 1 failed; with the component from before, the 3 component tests failed. Each change was put back.
+- **Skipped, with why:** the topic pages lock, which `test/reviewQueues.test.ts` already checks (`locked: true` after a yes) and which is now documented; relationship and other single-value fields holding objects, outside this change.
+- **Not tested:** the admin view in a browser or with a screen reader, GraphQL, the SQL adapters.
+
+## 2026-11-29: the review queues
+
+- **Promises:** each tab lists what its hint says; a curator sees only their own sites' videos and is refused another site's; signed out and members are refused on every queue; the counts match the lists with the same filters; the creator and kind filters narrow the list, and another site's creator or an unknown kind can't widen it; there is no Topic pages queue without `topics`; an inline show, hide or kind edit takes the claim, locks the video and is refused for another site's curator; a second curator can't undo the first's decision; the component sends each tab's request in the right shape and keeps the row where it should.
+- **Added:** `test/reviewQueues.test.ts` (10 tests, Local API and REST) and 5 component tests in `test/client/admin.test.tsx`. `test/staff.test.ts` now expects the rows' `choice` and `topicState`.
+- **Seen to fail:** with the reason check taken out of Hidden by kind and the not-decided check taken out of New, 3 of the 10 queue tests failed. The source was then restored.
+- **Skipped:** the admin view's tabs and filter form, which are links and a GET form over `reviewQueue`, whose inputs are tested. A browser and screen reader check is still due.
+- **Not tested:** the admin view in a browser, GraphQL, the SQL adapters.
+
 ## 2026-11-29: what the query mark covers
 
 - **Promises:** a curator's or editor's filter, sort or distinct read on a non-public field answers only when every path stays on the record, or goes through a video's `creator` to a field on the creator's record, and then only for their own sites' creators; a path through a relationship a host adds (also in the double-underscore spelling, and with a public field behind it) is refused alike for a value that's there and one that isn't, for staff of the record's site and of another; a host hook before a read, added by override or by a later plugin, is never handed the marked request, and a query it makes with its request is refused alike; the same for a host field rule (in a group, added by a later plugin, or in a shared block), `scope.ofRequest`, `scope.sitesFor`, `scope.isAdmin`, `shows.siteDisplay` and an override's access; with the guard out of place, staff get no pass.

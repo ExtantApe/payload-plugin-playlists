@@ -153,9 +153,14 @@ export async function siteDisplayOf(o: ResolvedOptions, req: PayloadRequest): Pr
   }
 }
 
-/** The playlists of one site's hidden podcasts and shows. The read rule for videos leaves their episodes out. */
-export async function hiddenPlaylists(o: ResolvedOptions, req: PayloadRequest, site: string | number | null): Promise<string[]> {
-  const display = await siteDisplayOf(o, req)
+/**
+ * The playlists of one site's hidden podcasts and shows. The read rule for videos leaves their episodes out. The site's
+ * own setting comes from the request (`shows.siteDisplay`), unless `display` is given: the review screen passes `hide`
+ * for a site other than the request's, whose setting it can't ask for, so it leaves out every episode that might be
+ * hidden.
+ */
+export async function hiddenPlaylists(o: ResolvedOptions, req: PayloadRequest, site: string | number | null, display?: ShowsDisplay): Promise<string[]> {
+  display ??= await siteDisplayOf(o, req)
   const field = o.scope.field
   // With the site hiding by default every creator with a show matters; otherwise only those with a "hide" somewhere.
   const which: Where = display === 'hide' ? { or: [{ 'shows.playlist': { exists: true } }, { 'channels.playlists.showName': { exists: true } }] } : { or: [{ showsDisplay: { equals: 'hide' } }, { 'shows.display': { equals: 'hide' } }] }

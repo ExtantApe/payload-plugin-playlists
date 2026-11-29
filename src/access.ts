@@ -126,6 +126,19 @@ export function readCreators(o: ResolvedOptions): Access {
 }
 
 /**
+ * Every video the public may read on one site (`site` is ignored without scope): `publicVideoWhere`, without the
+ * episodes of the site's hidden podcasts and shows (`hidden`, from `hiddenPlaylists`), on that site, from a creator of
+ * that site. The read rule for videos and the review screen's New queue both build their query here, so the two say
+ * the same thing.
+ */
+export function publicVideoOnSite(o: ResolvedOptions, site: SiteId | null, hidden: string[]): Where {
+  const visible = [...publicVideoWhere(o), ...hiddenShowsWhere(hidden)]
+  const field = o.scope.field
+  if (!field) return { and: visible }
+  return { and: [...visible, { [field]: { equals: site } }, { [`creator.${field}`]: { equals: site } }] }
+}
+
+/**
  * The episodes of the site's hidden podcasts and shows are left out of what the public reads, except a video a curator
  * set to Always show. One read of the site's creators per request. If it can't be made, nothing is public.
  */
@@ -138,7 +151,7 @@ async function publicVideos(o: ResolvedOptions, req: PayloadRequest): Promise<Wh
   } catch {
     return false
   }
-  return publicPart(o, req, [...publicVideoWhere(o), ...hiddenShowsWhere(hidden)], true)
+  return publicVideoOnSite(o, site, hidden)
 }
 
 export function readVideos(o: ResolvedOptions): Access {

@@ -42,10 +42,10 @@ export async function reviewVideo(payload: Payload, args: { req: PayloadRequest;
 }
 
 /**
- * What waits for a curator: no choice yet, not gone, from a listed creator who hasn't asked to be left out, and either
- * passed the rules under a "picked" creator, or came from the feed only (unchecked by the rules), or is of a
- * suggested kind. `sites` keeps it to
- * one site, or a list of them; `null` is every site.
+ * What waits for a curator: no choice yet, not shown, not gone, from a listed creator who hasn't asked to be left out,
+ * and either passed the rules under a "picked" creator, or came from the feed only (unchecked by the rules), or is of
+ * a suggested kind (set by the sync or saved by a person). `sites` keeps it to one site, or a list of them; `null` is
+ * every site.
  */
 export function waitingWhere(sites: SiteId | SiteId[] | null, o: ResolvedOptions): Where {
   // A suggested kind waits whatever its creator's "Which videos": the sync marked it, and its kind is still a suggested one.
@@ -132,7 +132,8 @@ export async function sendReviewDigest(payload: Payload, opts: { mode: 'daily' |
   return out
 }
 
-async function sitesWithCreators(payload: Payload, o: ResolvedOptions): Promise<(SiteId | null)[]> {
+/** Every site that has a creator (`[null]` without scope). Read by the plugin itself, with no access check. */
+export async function sitesWithCreators(payload: Payload, o: ResolvedOptions): Promise<(SiteId | null)[]> {
   if (!o.scope.field) return [null]
   const { docs } = await payload.find({ collection: o.collections.creators, depth: 0, pagination: false, overrideAccess: true, select: { [o.scope.field]: true } as never })
   return [...new Set(docs.map((d) => idOf((d as Record<string, unknown>)[o.scope.field!])).filter((s): s is string => s !== null))]

@@ -9,7 +9,7 @@ type Obj = Record<string, unknown>
 type BlockLike = { slug: string; fields: Field[] }
 type Blocks = Record<string, unknown> | undefined
 /** A field that can hold others: a group, a named tab, an array or a blocks field. */
-type Holder = { name: string; type?: string; localized?: boolean; fields?: Field[]; blocks?: BlockLike[]; blockReferences?: (BlockLike | string)[] }
+type Holder = { name: string; type?: string; hasMany?: boolean; localized?: boolean; fields?: Field[]; blocks?: BlockLike[]; blockReferences?: (BlockLike | string)[] }
 
 const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const refuse = (): never => {
@@ -32,6 +32,10 @@ function checkLevel(data: Obj, fields: Field[], blocks: Blocks): void {
 
 /** Json, rich text, point and every other single value is left alone: it's stored as it is. */
 function checkField(value: unknown, f: Holder, blocks: Blocks, localized: boolean): void {
+  if (f.type === 'select' || f.type === 'radio') {
+    checkChoice(value, f, localized)
+    return
+  }
   const list = f.type === 'array' || f.type === 'blocks'
   if (!list && !f.fields) return
   // Every locale at once: an object keyed by locale, with none of the field's own names in it.
@@ -60,6 +64,22 @@ function checkField(value: unknown, f: Holder, blocks: Blocks, localized: boolea
     const inside = f.type === 'array' ? f.fields : blockFields(f, row.blockType, blocks)
     if (inside) checkLevel(row, inside, blocks)
   }
+}
+
+/** A select or radio field holds text, or a list of text when it takes many, or nothing. */
+function checkChoice(value: unknown, f: Holder, localized: boolean): void {
+  if (value === null || value === undefined || typeof value === 'string') return
+  if (f.hasMany && Array.isArray(value)) {
+    if (!value.every((v) => typeof v === 'string')) refuse()
+    return
+  }
+  // Every locale at once: an object keyed by locale.
+  if (localized && isObject(value)) {
+    checkKeys(value)
+    for (const one of Object.values(value)) checkChoice(one, f, false)
+    return
+  }
+  refuse()
 }
 
 /** The fields of a row's block, whether the blocks field holds the block or names one from the config. */
