@@ -14,4 +14,5 @@ export { displayOf, showsOf, showOfVideo, isShowsDisplay, DEFAULT_SHOWS_DISPLAY,
 export { robotsAllow, robotsRules, robotsGate, ruleMatches, ROBOTS_AGENT, type RobotsRule } from './robots.js'
 export { safeGet, makeSafeGet, safeUrl, isPublicAddress, type SafeGet, type SafeGetOptions, type SafeResponse } from './safeFetch.js'
 export { creatorDisplayName, creatorFullName, SHORT_NAME_MAX, type NamedCreator } from './names.js'
+export { suggestedReason, tabsOf, tabWhere } from './tabs.js'
 export type * from './types.js'

@@ -1,4 +1,5 @@
-import type { Access, CollectionConfig, Field } from 'payload'
+import type { Access, CollectionConfig, Field, PayloadRequest } from 'payload'
+import { hostReq, READS_MARK } from './mark.js'
 
 /**
  * A site's override can add fields, admin settings, hooks and narrower access. It can't remove the plugin's rules:
@@ -37,15 +38,23 @@ export function functionsOf(c: CollectionConfig): Set<unknown> {
 }
 
 type FieldCheck = (args: never) => unknown
+
+/** The override's own access gets the arguments with a request whose query mark is closed. */
+function forHost<T>(args: T): T {
+  const req = (args as { req?: PayloadRequest } | undefined)?.req
+  return req ? ({ ...args, req: hostReq(req) } as T) : args
+}
 function narrowField(base: FieldCheck, extra: FieldCheck): AnyFn {
-  return async (args: never) => {
+  const rule = async (args: never) => {
     try {
       if ((await base(args)) !== true) return false
-      return (await extra(args)) === true
+      return (await extra(forHost(args))) === true
     } catch {
       return false
     }
   }
+  if (READS_MARK.has(base)) READS_MARK.add(rule)
+  return rule
 }
 
 /** Both must allow: the override can narrow the plugin's access, never widen it. A throw is a refusal. */
@@ -54,7 +63,7 @@ function narrow(base: Access, extra: Access): Access {
     try {
       const a = await base(args)
       if (a !== true && !isWhere(a)) return false
-      const b = await extra(args)
+      const b = await extra(forHost(args))
       if (b !== true && !isWhere(b)) return false
       if (a === true) return b
       if (b === true) return a

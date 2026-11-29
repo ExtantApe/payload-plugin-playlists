@@ -94,9 +94,12 @@ export function safeUrl(raw: unknown): URL | null {
     return null
   }
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return null
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  // A name with dots at the end is the same name (`localhost.` is `localhost`).
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null
-  if (isIP(host) && !isPublicAddress(host)) return null
+  if (isIP(host)) return isPublicAddress(host) ? url : null
+  // A name with no dot is looked up on the local network, and so are a home network's names and the local machine's.
+  if (!host.includes('.') || host === 'localhost.localdomain' || host === 'home.arpa' || host.endsWith('.home.arpa')) return null
   return url
 }
 

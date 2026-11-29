@@ -5,6 +5,7 @@ import { topicNames } from '../collections.js'
 import { isVideoId, youtubeImage } from '../ids.js'
 import { SHORT_NAME_MAX } from '../names.js'
 import { showOfVideo, showsOf, showWhere, siteDisplayOf, type CreatorShows, type Show, type ShowsDisplay } from '../shows.js'
+import { tabsOf, tabWhere } from '../tabs.js'
 import type { Option, ResolvedOptions } from '../types.js'
 import { PageError, serve, whole, type Result } from './result.js'
 
@@ -54,7 +55,17 @@ export type VideoCard = {
 }
 export type VideoList = { videos: VideoCard[]; page: number; pages: number; total: number }
 export type CreatorListData = { creators: CreatorCard[] }
-export type VideosData = VideoList & { kinds: Option[]; kind: string | null; topic: string | null }
+/** One tab of the grid. `kind: null` is the first tab; `count` is how many videos a visitor would see on it. */
+export type VideoTab = { kind: string | null; label: string | null; count: number }
+export type VideosData = VideoList & {
+  kinds: Option[]
+  /** The first tab, then the shown kinds, then the own-tab kinds, each with its count under the topic asked for. */
+  tabs: VideoTab[]
+  /** `true` when the first tab is the site's Featured kinds; `false` when it's every video outside the own-tab kinds. */
+  featured: boolean
+  kind: string | null
+  topic: string | null
+}
 /** `show`: the entry asked for, when the page is one podcast's or show's. */
 export type CreatorPageData = VideoList & { creator: CreatorCard; show: ShowCard | null }
 export type VideoPageData = { video: VideoCard & { description: string; topics: string[] } }
@@ -186,6 +197,17 @@ async function videosWhere(o: ResolvedOptions, visitor: PayloadRequest, where: W
   return { videos: (r.docs as unknown as Doc[]).map((v) => videoCard(o, v, display)), page: r.page ?? page, pages: r.totalPages, total: r.totalDocs }
 }
 
+/** How many videos a visitor may see that match, through the videos' own read access. A refused read is none. */
+async function countWhere(o: ResolvedOptions, visitor: PayloadRequest, where: Where[]): Promise<number> {
+  try {
+    const r = await visitor.payload.count({ collection: o.collections.videos, where: where.length ? { and: where } : {}, overrideAccess: false, req: visitor })
+    return r.totalDocs
+  } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 403) return 0
+    throw error
+  }
+}
+
 /**
  * The creators with at least one video a visitor can see. Read as the visitor, through the videos' own read access,
  * so a hidden video, one waiting for a curator's yes and another site's video never count.
@@ -227,7 +249,6 @@ export function listVideos(req: PayloadRequest, input: { page?: unknown; perPage
     const where: Where[] = []
     const kind = typeof input.kind === 'string' && o.kinds.some((k) => k.value === input.kind) ? input.kind : null
     if (input.kind !== undefined && input.kind !== null && input.kind !== '' && !kind) throw new PageError('badInput')
-    if (kind) where.push({ kind: { equals: kind } })
     let topic: string | null = null
     if (input.topic !== undefined && input.topic !== null && input.topic !== '') {
       if (!o.topics || !(typeof input.topic === 'string' || typeof input.topic === 'number') || !/^[\w-]{1,64}$/.test(String(input.topic))) throw new PageError('badInput')
@@ -236,9 +257,21 @@ export function listVideos(req: PayloadRequest, input: { page?: unknown; perPage
       // Topic pages show only what's on them automatically or by a curator's yes.
       where.push({ [t.field]: { in: [topic] } }, { [t.state]: { in: ['auto', 'approved'] } })
     }
+    // `where` holds the topic's part. A topic's own list keeps every kind on its first tab; the grid's first tab is
+    // Featured, or everything outside the own-tab kinds.
     const visitor = visitorOf(req)
-    const list = await videosWhere(o, visitor, where, input, await siteDisplayOf(o, visitor))
-    return { ...list, kinds: o.kinds.filter((k) => o.shownKinds.includes(k.value)), kind, topic }
+    const tabPart = (k: string | null): Where[] => {
+      const part = k || !topic ? tabWhere(o, k) : {}
+      return Object.keys(part).length ? [part] : []
+    }
+    const list = await videosWhere(o, visitor, [...where, ...tabPart(kind)], input, await siteDisplayOf(o, visitor))
+    const tabs: VideoTab[] = []
+    for (const tab of [{ value: null, label: null }, ...tabsOf(o)] as { value: string | null; label: string | null }[]) {
+      // The tab being shown was just counted with its list.
+      const count = tab.value === kind ? list.total : await countWhere(o, visitor, [...where, ...tabPart(tab.value)])
+      tabs.push({ kind: tab.value, label: tab.label, count })
+    }
+    return { ...list, kinds: o.kinds.filter((k) => o.shownKinds.includes(k.value)), tabs, featured: o.featuredKinds.length > 0, kind, topic }
   })
 }
 

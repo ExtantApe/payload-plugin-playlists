@@ -1,5 +1,6 @@
 import type { Config, Plugin } from 'payload'
 
+import { keepQueryGuardLast } from './access.js'
 import { creatorsCollection, PACKAGE, usageCollection, videosCollection } from './collections.js'
 import { YOUTUBE_IMAGE_HOSTS } from './ids.js'
 import { keepNoCopy, keepShape } from './noCopy.js'
@@ -67,8 +68,14 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   const values = new Set(kinds.map((k) => k.value))
   const shownKinds = options.shownKinds ?? (options.kinds ? [] : DEFAULT_SHOWN_KINDS)
   const topicKinds = options.topicKinds ?? shownKinds
-  for (const [name, list] of [['shownKinds', shownKinds], ['topicKinds', topicKinds]] as const)
+  const featuredKinds = options.featuredKinds ?? []
+  const suggestedKinds = options.suggestedKinds ?? []
+  const ownTab = options.ownTabKinds ?? []
+  for (const [name, list] of [['shownKinds', shownKinds], ['topicKinds', topicKinds], ['featuredKinds', featuredKinds], ['ownTabKinds', ownTab], ['suggestedKinds', suggestedKinds]] as const)
     if (!Array.isArray(list) || list.some((k) => !values.has(k))) fail(`\`${name}\` must list values from \`kinds\`.`)
+  if (suggestedKinds.some((k) => shownKinds.includes(k))) fail('`suggestedKinds` can’t name a kind from `shownKinds`. A shown kind passes by the rules, and a suggested kind waits for a curator.')
+  const ownTabKinds = [...new Set([...ownTab, ...suggestedKinds])]
+  if (featuredKinds.some((k) => ownTabKinds.includes(k))) fail('`featuredKinds` can’t name a kind from `ownTabKinds` or `suggestedKinds`. Those show only in their own tab.')
   if (options.topics !== undefined) {
     const t = options.topics
     if (!t || typeof t.relationTo !== 'string' || !t.relationTo || !isFn(t.resolve)) fail('`topics` needs `relationTo` and `resolve(name, req)`.')
@@ -114,6 +121,9 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     kinds,
     shownKinds,
     topicKinds,
+    featuredKinds: [...new Set(featuredKinds)],
+    ownTabKinds,
+    suggestedKinds: [...new Set(suggestedKinds)],
     curationLevel,
     urgentAt,
     goneMode,
@@ -155,10 +165,11 @@ export const playlists =
       ...config,
       collections: [...(config.collections ?? []), ...collections],
       custom: { ...config.custom, playlists: o },
-      // Runs after the site's own onInit and those of plugins listed before Playlists. It keeps the shape check on the
-      // plugin's collections and keeps duplicating off. A plugin listed after Playlists can still run code after this.
+      // Runs after the site's own onInit and those of plugins listed before Playlists. It keeps the query guard last, the shape
+      // check on the plugin's collections and duplicating off. A plugin listed after Playlists can still run code after this.
       onInit: async (payload) => {
         await config.onInit?.(payload)
+        keepQueryGuardLast(payload, Object.values(o.collections))
         keepShape(payload, Object.values(o.collections))
         keepNoCopy(payload, Object.values(o.collections))
       },

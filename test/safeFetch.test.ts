@@ -37,9 +37,18 @@ describe('which addresses are public', () => {
     for (const a of ['2001:4860:4860::8888', '2003::1', '64:ff9b:2::1']) expect(isPublicAddress(a), a).toBe(true)
   })
 
-  it('a link is opened only when it is https, on the default port, with no credentials, and not a local name or address', () => {
-    for (const ok of ['https://feeds.example.test/show.xml', 'https://feeds.example.test:443/a?b=c', ' https://covers.example.test/a.png ']) expect(safeUrl(ok)?.protocol, ok).toBe('https:')
+  it('a link is opened only when it is https, on the default port, with no credentials, and not a local name or address, with or without dots at the end of the name', () => {
+    for (const ok of ['https://feeds.example.test/show.xml', 'https://feeds.example.test:443/a?b=c', ' https://covers.example.test/a.png ', 'https://feeds.example.test./show.xml', 'https://8.8.8.8/a', 'https://[2001:4860:4860::8888]/a', 'https://example.arpa.test/a'])
+      expect(safeUrl(ok)?.protocol, ok).toBe('https:')
     for (const no of [
+      'https://feeds/show.xml',
+      'https://feeds./show.xml',
+      'https://NAS/a',
+      'https://localhost.localdomain/a',
+      'https://localhost.localdomain./a',
+      'https://home.arpa/a',
+      'https://router.home.arpa/a',
+      'https://Router.Home.Arpa./a',
       'http://feeds.example.test/show.xml',
       'ftp://feeds.example.test/a',
       'file:///etc/hosts',
@@ -51,6 +60,14 @@ describe('which addresses are public', () => {
       'https://made-up.localhost/a',
       'https://printer.local/a',
       'https://db.internal/a',
+      'https://localhost./a',
+      'https://localhost../a',
+      'https://made-up.localhost./a',
+      'https://printer.local./a',
+      'https://db.internal./a',
+      'https://DB.Internal.../a',
+      'https://127.0.0.1./a',
+      'https://./a',
       'https://127.0.0.1/a',
       'https://10.0.0.8/a',
       'https://169.254.169.254/latest',

@@ -89,6 +89,9 @@ describe('the public server functions', () => {
     expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'show', 'thumbnail', 'title', 'youtubeId'])
     expect((seen as Doc).videos[0]).toMatchObject({ kindLabel: 'Care', creator: { name: 'Made-up Picked', slug: 'made-up-picked' } })
     expect((seen as Doc).kinds.map((k: Doc) => k.value)).toEqual(['care', 'species-profile', 'build'])
+    // With no tab options set, the first tab is the whole grid and each shown kind has its count.
+    expect((seen as Doc).featured).toBe(false)
+    expect((seen as Doc).tabs).toEqual([{ kind: null, label: null, count: 3 }, { kind: 'care', label: 'Care', count: 2 }, { kind: 'species-profile', label: 'Species profile', count: 0 }, { kind: 'build', label: 'Build', count: 1 }])
     for (const p of [member, curator, staff, admin]) expect(await listVideos(await reqOf(p, 'A'))).toEqual(seen)
     expect(await listCreators(await reqOf(admin, 'A'))).toEqual(await listCreators(await visitor('A')))
     for (const s of SECRETS) expect(JSON.stringify(seen)).not.toContain(s)
@@ -209,8 +212,6 @@ describe('the fields the site’s pages read', () => {
     ['where[website][like]=example.test', ['Made-up Alpha']],
     ['where[channels.handle][equals]=@alpha', ['Made-up Alpha']],
     ['where[channels.channelId][exists]=true', ['Made-up Alpha']],
-    ['where[channels.playlists.showName][like]=own filter', ['Made-up Alpha']],
-    ['where[shows.playlist][equals]=PLshow', ['Made-up Alpha']],
     ['where[showsDisplay][equals]=own', ['Made-up Alpha']],
     ['where[videosDefault][equals]=picked', ['Made-up Picked']],
     ['where[or][0][videosDefault][equals]=rules&where[or][1][name][equals]=x', ['Made-up Alpha']],
@@ -221,6 +222,19 @@ describe('the fields the site’s pages read', () => {
       expect(r.status).toBe(200)
       expect((r.body.docs as Doc[]).map((d) => d.name).sort()).toEqual(names)
     })
+
+  // Since 2026-11-29 a show row's fields are read but not filtered on by the public (see docs/decisions.md).
+  it('a visitor reads a creator’s shows but is refused a filter on a show row’s field', async () => {
+    const r = await h.rest(`/creators?where[shows.playlist][equals]=PLshow&depth=0`, { site: 'A' })
+    expect(r.status).toBeGreaterThanOrEqual(400)
+    expect(JSON.stringify(r.body)).not.toContain('Made-up Alpha')
+    // The old own-filter name follows the same rule; the rule's playlist stays public to filter on.
+    const old = await h.rest(`/creators?where[channels.playlists.showName][like]=own filter&depth=0`, { site: 'A' })
+    expect(old.status).toBeGreaterThanOrEqual(400)
+    const byPlaylist = await h.rest(`/creators?where[channels.playlists.playlist][equals]=PLown&depth=0`, { site: 'A' })
+    expect(byPlaylist.status).toBe(200)
+    expect((byPlaylist.body.docs as Doc[]).map((d) => d.name)).toEqual(['Made-up Alpha'])
+  })
 
   const videoFilters: [string, string[]][] = [
     ['where[title][like]=care', ['Made-up care']],

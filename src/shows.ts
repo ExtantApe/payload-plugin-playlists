@@ -1,6 +1,7 @@
 import type { PayloadRequest, Where } from 'payload'
 
 import { showCover } from './ids.js'
+import { hostReq } from './mark.js'
 import { playlistIdOf } from './rules.js'
 import type { ResolvedOptions } from './types.js'
 
@@ -145,7 +146,7 @@ export async function siteDisplayOf(o: ResolvedOptions, req: PayloadRequest): Pr
   const fn = o.shows?.siteDisplay
   if (typeof fn !== 'function') return DEFAULT_SHOWS_DISPLAY
   try {
-    const v = await fn(req)
+    const v = await fn(hostReq(req))
     return isShowsDisplay(v) ? v : DEFAULT_SHOWS_DISPLAY
   } catch {
     return 'hide'

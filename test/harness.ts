@@ -20,6 +20,8 @@ let mongo: Mongo | null = null
 let n = 0
 
 const START_ATTEMPTS = 3
+/** How long mongod may take to start, well inside the tests' 120-second hook limit. */
+export const MONGOD_START_MS = 60_000
 /** What the library throws when mongod finds its port taken: it picks a free one, and another process can get there first. */
 const PORT_TAKEN = /Port "\d+" already in use/
 /**
@@ -36,7 +38,8 @@ async function launch(): Promise<Mongo> {
   const dbPath = await mkdtemp(join(tmpdir(), 'mongo-mem-'))
   let set: MongoMemoryReplSet | undefined
   try {
-    set = new MongoMemoryReplSet({ replSet: { count: 1, storageEngine: 'wiredTiger' }, instanceOpts: [{ dbPath, args: NO_SOCKET }] })
+    // The library gives mongod 10 seconds to start; a busy machine or CI runner can need longer.
+    set = new MongoMemoryReplSet({ replSet: { count: 1, storageEngine: 'wiredTiger' }, instanceOpts: [{ dbPath, args: NO_SOCKET, launchTimeout: MONGOD_START_MS }] })
     await set.start()
     return { set, dbPath }
   } catch (error) {

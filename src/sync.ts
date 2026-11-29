@@ -5,6 +5,7 @@ import { ownContext, syncContext, topicNames } from './collections.js'
 import { deleteUnusedCovers, dropCovers, ownedCovers, storeShowCover } from './covers.js'
 import { ledger as makeLedger, type Ledger } from './ledger.js'
 import { FeedError, readFeed, type FeedEntry } from './rss.js'
+import { suggestedReason } from './tabs.js'
 import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtubeImage, type ChannelRules } from './rules.js'
 import { robotsGate } from './robots.js'
 import { safeGet } from './safeFetch.js'
@@ -321,7 +322,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       const playlistRules = (ch.playlists ?? []).filter((p) => p.rule !== 'show')
       const keywords = lines(ch.excludeKeywords)
       const titles = o.topics ? lines(ch[t.titles] as string | null) : []
-      const ruleKey = ruleKeyOf([ch.minMinutes ?? 0, o.topics ? (ch[t.mode] ?? 'review') : null, playlistRules.map((p) => [playlistIdOf(p.playlist), p.rule]), keywords, titles, o.shownKinds])
+      const ruleKey = ruleKeyOf([ch.minMinutes ?? 0, o.topics ? (ch[t.mode] ?? 'review') : null, playlistRules.map((p) => [playlistIdOf(p.playlist), p.rule]), keywords, titles, o.shownKinds, ...(o.suggestedKinds.length ? [o.suggestedKinds] : [])])
       const known = await storedOf()
       const stale = [...known.values()].some((d) => !d.locked && !d.unavailable && d.ruleKey !== ruleKey)
       const feedNew = feed ? feed.filter((e) => !known.has(e.id)) : null
@@ -461,7 +462,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           madeForKids: v.madeForKids,
           source: 'api',
           passedRules,
-          hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
+          hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : o.suggestedKinds.includes(c!.kind) ? suggestedReason(c!.kind) : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))
         await write(existing, data)

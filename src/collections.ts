@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
-import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
+import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, sitesFor, staffField, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
@@ -12,7 +12,7 @@ import { DAYS } from './schedule.js'
 import { SHORT_NAME_MAX } from './names.js'
 import { channelIdOf, computeShown, isVideoId, playlistIdOf, showCover, youtubeImage } from './rules.js'
 import { deleteUnusedCovers, dropCovers, ownedCovers } from './covers.js'
-import { displayOf, siteDisplayOf, validateFeed, type ShowRow } from './shows.js'
+import { displayOf, showsOf, siteDisplayOf, validateFeed, type ShowRow } from './shows.js'
 import type { ResolvedOptions } from './types.js'
 
 /** Set on the plugin's own writes (the sync, the review claim), so hooks meant for people leave them alone. */
@@ -47,9 +47,21 @@ export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'upload
 export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim']
 export const INTERNAL_USAGE_FIELDS = ['units', 'bySite', 'digests']
 
+/**
+ * Lists whose rows aren't all public: a hidden podcast or show is read only by an admin and the creator's own site's
+ * curators and editors. Filtering, sorting or a distinct read on the list or on any field in its rows, fields added
+ * later included, follows the same rule as an internal field.
+ */
+export const STAFF_QUERY_LISTS = ['shows']
+/**
+ * The old own-filter name on a playlist rule: a hidden show's name can be there. It follows the same query rule as
+ * `shows`, and a read by the public gets it blank when its show is hidden. The rule's `playlist` stays public.
+ */
+export const STAFF_QUERY_ROW_FIELD = 'channels.playlists.showName'
+
 export function internalPaths(o: ResolvedOptions) {
   const t = topicNames(o)
-  const creators = [...INTERNAL_CREATOR_FIELDS, ...INTERNAL_SHOW_FIELDS.map((f) => `shows.${f}`), ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
+  const creators = [...INTERNAL_CREATOR_FIELDS, ...STAFF_QUERY_LISTS, STAFF_QUERY_ROW_FIELD, ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
   const videos = [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])]
   return {
     creators: { own: creators } as InternalPaths,
@@ -66,6 +78,17 @@ function guardFields(fields: Field[], names: string[], read: unknown, nested: Re
     if (x.name && names.includes(x.name)) return { ...x, access: { ...(x.access ?? {}), read } } as Field
     if (x.name && nested[x.name] && x.fields) return { ...x, fields: guardFields(x.fields, nested[x.name]!, read) } as Field
     if (!x.name && x.fields) return { ...x, fields: guardFields(x.fields, names, read, nested) } as Field
+    return f
+  })
+}
+
+/** Puts a read rule on the field at a dotted path of named fields, looking inside rows and collapsibles at each level. */
+function guardAt(fields: Field[], path: string[], read: unknown): Field[] {
+  const [head, ...rest] = path
+  return fields.map((f) => {
+    const x = f as Walkable
+    if (x.name === head) return (rest.length ? (x.fields ? { ...x, fields: guardAt(x.fields, rest, read) } : x) : { ...x, access: { ...(x.access ?? {}), read } }) as Field
+    if (!x.name && x.fields) return { ...x, fields: guardAt(x.fields, path, read) } as Field
     return f
   })
 }
@@ -884,29 +907,56 @@ function usageBase(o: ResolvedOptions): CollectionConfig {
 
 // ---------------------------------------------------------------- the public edges
 
+/** The old own-filter rows on a creator's playlist rules that carry a name. */
+const legacyRowsOf = (doc: Row): Row[] => rowsOf(doc.channels).flatMap((ch) => rowsOf(ch.playlists).filter((p) => typeof p.showName === 'string' && p.showName.trim() !== ''))
+
 /**
  * A hidden podcast or show is left out of a creator read by anyone but an admin and the creator's own site's curators
- * and editors, through REST, GraphQL and the Local API with access on. Reads with access off (server code, the sync)
- * see every row.
+ * and editors, through REST, GraphQL and the Local API with access on. An old own-filter name on a playlist rule whose
+ * show is hidden is blanked the same way (the rule's playlist stays, as every playlist rule is public). Reads with
+ * access off (server code, the sync) see every row and every name.
  */
 const hiddenShowsOff =
   (o: ResolvedOptions): CollectionAfterReadHook =>
   async ({ doc, req, overrideAccess }) => {
-    if (overrideAccess || !doc || !Array.isArray(doc.shows) || !doc.shows.length) return doc
+    if (overrideAccess || !doc) return doc
+    const rows = rowsOf(doc.shows)
+    const legacy = legacyRowsOf(doc)
+    if (!rows.length && !legacy.length) return doc
     if (await isAdmin(o, req)) return doc
     if (req.user && holds(o, await curateSites(o, req), o.scope.field ? doc[o.scope.field] : null)) return doc
-    const rows = rowsOf(doc.shows)
     let showsDisplay = doc.showsDisplay as string | null | undefined
-    let stored: Map<string, Row> | null = null
-    // A read that selected only part of a row, or left out the creator's setting, is judged on what's stored.
-    if (showsDisplay === undefined || rows.some((r) => !('display' in r))) {
-      const full = (await req.payload.findByID({ collection: o.collections.creators, id: doc.id, depth: 0, overrideAccess: true, disableErrors: true, select: { shows: true, showsDisplay: true } as never, req })) as Row | null
+    let full: Row | null = null
+    // A read that selected only part of a row, or left out the creator's setting or its shows, is judged on what's stored.
+    const partial =
+      showsDisplay === undefined || rows.some((r) => !('display' in r)) || (legacy.length > 0 && (!Array.isArray(doc.shows) || legacy.some((p) => typeof p.playlist !== 'string')))
+    if (partial) {
+      full = (await req.payload.findByID({ collection: o.collections.creators, id: doc.id, depth: 0, overrideAccess: true, disableErrors: true, select: { shows: true, showsDisplay: true, channels: true } as never, req })) as Row | null
       showsDisplay = (full?.showsDisplay as string | null | undefined) ?? null
-      stored = new Map(rowsOf(full?.shows).map((r) => [String(r.id), r]))
     }
+    const stored = full ? new Map(rowsOf(full.shows).map((r) => [String(r.id), r])) : null
     const site = await siteDisplayOf(o, req)
     const creator = { showsDisplay }
-    return { ...doc, shows: rows.filter((r) => displayOf((stored && r.id !== undefined ? stored.get(String(r.id)) : r) ?? { display: 'hide' }, creator, site) !== 'hide') }
+    const out: Row = { ...doc }
+    if (rows.length) out.shows = rows.filter((r) => displayOf((stored && r.id !== undefined ? stored.get(String(r.id)) : r) ?? { display: 'hide' }, creator, site) !== 'hide')
+    if (legacy.length) {
+      // Which playlists a visitor's reading of this creator hides, old own-filter entries included.
+      const hidden = new Set(
+        showsOf({ shows: (full ? full.shows : doc.shows) as ShowRow[], showsDisplay, channels: (full ? full.channels : doc.channels) as never }, site)
+          .filter((s) => s.display === 'hide')
+          .map((s) => s.playlist),
+      )
+      const storedPlaylist = new Map(full ? rowsOf(full.channels).flatMap((ch) => rowsOf(ch.playlists).map((p) => [String(p.id), p.playlist] as const)) : [])
+      const blank = (p: Row): boolean => {
+        const playlist = full && p.id !== undefined ? storedPlaylist.get(String(p.id)) : p.playlist
+        // A name whose playlist can't be told is blanked: it might be a hidden show's.
+        return typeof playlist !== 'string' || hidden.has(playlistIdOf(playlist))
+      }
+      out.channels = rowsOf(doc.channels).map((ch) =>
+        Array.isArray(ch.playlists) ? { ...ch, playlists: rowsOf(ch.playlists).map((p) => (typeof p.showName === 'string' && p.showName.trim() !== '' && blank(p) ? { ...p, showName: null } : p)) } : ch,
+      )
+    }
+    return out
   }
 
 /** Editors see only their own sites' units; the day's total and the digests are for admins. */
@@ -922,18 +972,29 @@ const ownSitesUsage =
 function withGuards(c: CollectionConfig, read: unknown, own: string[], nested: Record<string, string[]>, guard: CollectionBeforeOperationHook): CollectionConfig {
   // Every collection gets its guards here, and none can be duplicated (see `noCopy`). `disableDuplicate` also hides the
   // admin's Duplicate button and turns off Payload's duplicate routes.
-  return { ...c, disableDuplicate: true, fields: guardFields(c.fields, own, read, nested), hooks: { ...c.hooks, beforeOperation: [noCopy, shapeGuard, guard, ...(c.hooks?.beforeOperation ?? [])], beforeChange: [...(c.hooks?.beforeChange ?? []), shapeGuardChange] } }
+  return { ...c, disableDuplicate: true, fields: guardFields(c.fields, own, read, nested), hooks: {
+      ...c.hooks,
+      // The query guard runs last, so it judges the query as the other hooks left it (kept so by `keepQueryGuardLast`).
+      beforeOperation: [noCopy, shapeGuard, ...(c.hooks?.beforeOperation ?? []), guard],
+      // The query guard's mark closes once the records are back, before any hook could start a query of its own.
+      beforeRead: [closeMarkOnRead, ...(c.hooks?.beforeRead ?? [])],
+      afterOperation: [closeMarkAfter, ...(c.hooks?.afterOperation ?? [])],
+      beforeChange: [...(c.hooks?.beforeChange ?? []), shapeGuardChange],
+    },
+  }
 }
 
 export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
   const c = withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
-  return { ...c, hooks: { ...c.hooks, afterRead: [...(c.hooks?.afterRead ?? []), hiddenShowsOff(o)] } }
+  // The lists' own read rule also holds for a query from another collection through a relationship to creators.
+  const fields = guardAt(guardFields(c.fields, STAFF_QUERY_LISTS, rowsListField(o)), STAFF_QUERY_ROW_FIELD.split('.'), rowsListField(o))
+  return { ...c, fields, hooks: { ...c.hooks, afterRead: [...(c.hooks?.afterRead ?? []), hiddenShowsOff(o)] } }
 }
 
 export function videosCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos))
+  return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos, 'curate', { creator: o.collections.creators }))
 }
 
 export function usageCollection(o: ResolvedOptions): CollectionConfig {

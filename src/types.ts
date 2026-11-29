@@ -124,6 +124,19 @@ export type PlaylistsOptions = {
   kinds?: Option[]
   shownKinds?: string[]
   topicKinds?: string[]
+  /**
+   * The kinds on the grid's first tab, Featured. Left out or empty, the first tab is every video a visitor may see
+   * except the own-tab kinds. Values from `kinds`, and none from `ownTabKinds` or `suggestedKinds`.
+   */
+  featuredKinds?: string[]
+  /** Kinds that show only in a tab of their own, never on the first tab. Values from `kinds`. Default none. */
+  ownTabKinds?: string[]
+  /**
+   * Kinds the sync only suggests: a video of one stays hidden and waits in the review queue until a curator says
+   * Always show, whatever the creator's "Which videos". Each gets a tab of its own. Values from `kinds`, and none
+   * from `shownKinds`. Default none.
+   */
+  suggestedKinds?: string[]
   topics?: TopicsOption
   classify?: ClassifyHook
   /** How much of each description the classifier gets. Default 700 characters; 0 sends titles only. */
@@ -174,6 +187,11 @@ export type ResolvedOptions = PlaylistsOptions & {
   kinds: Option[]
   shownKinds: string[]
   topicKinds: string[]
+  /** Empty when the site names none. */
+  featuredKinds: string[]
+  /** The site's `ownTabKinds` and its `suggestedKinds` together. */
+  ownTabKinds: string[]
+  suggestedKinds: string[]
   curationLevel: CurationLevel
   urgentAt: number
   goneMode: GoneVideos
