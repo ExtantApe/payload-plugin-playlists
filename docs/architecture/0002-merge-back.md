@@ -1,6 +1,6 @@
 # 0002: Merging the site's later features into Playlists
 
-Status: **proposed, for the maintainers' review** (2026-11-29). Nothing here is built yet.
+Status: **accepted, with the maintainers' changes folded in** (2026-11-29). Section 3 is built.
 
 ## Context
 
@@ -115,15 +115,27 @@ page's lookup). It downloads the cover once into the site's media collection and
 `coverFrom`, so it isn't fetched again.
 
 - **Options:** `shows.media` (the upload collection's slug and a function giving the fields of a new media record,
-  such as its site and alt text); `shows.coverHosts`, the image hosts a cover may come from, default YouTube's image
+  such as its site and alt text); `shows.coverHosts`, every host a show's reads may reach, default YouTube's image
   hosts. Without `shows.media` the sync only links to YouTube's image, as now.
-- **Outside calls:** only with `enabled`. https only, no redirects, a 5 second timeout, a size cap (512 KB for a
-  feed, 2 MB for an image), private and local addresses refused before connecting, and the image's type checked from
-  its bytes.
+- **Hosts:** `shows.coverHosts` covers every read made for a show: cover images, the show's `feed` (its host is
+  whatever a curator typed, so it must be listed), and the podcast directory's lookup host. A feed or directory page
+  on a host that isn't listed is never read, and its cover falls back to YouTube's. `'*'` allows any public host.
+- **Outside calls:** only with `enabled`. https only on the default port, no credentials in the link, no redirects,
+  a 5 second timeout, and a size cap counted while the body streams in, as well as against its declared length
+  (512 KB for a feed and for robots.txt, 2 MB for an image). The host's name is resolved, every address it returns is
+  checked (IPv4, IPv6 and IPv4-mapped IPv6), and the connection is made to those checked addresses, inside the
+  connection's own lookup; any private, local or reserved address refuses the read before connecting. SVG is refused;
+  an image must be JPEG, PNG or WebP, checked from its bytes whatever the server calls it.
+- **robots.txt:** read once per host per sync run, with the same reader and limits, before any feed, directory or
+  cover read from that host, so it applies to cover reads too. The group for the plugin's own name wins over `*`.
+  A 404 or 410 means there is none, and reading is allowed. A 5xx, any other 4xx, a redirect, a timeout, a network
+  error or a file over the cap counts as a refusal of every read from that host for that run.
 - **Access:** `logoUpload` and `coverUpload` are filtered to the creator's own site's images; `coverUpload` is for
   editors only. `feed` is staff only.
 - **Tests:** the order of covers; a video thumbnail is refused; an http feed, a redirect, a private address, an
-  oversized body and a wrong image type are each refused and leave the stored cover alone; nothing is fetched without
+  oversized body, SVG and a wrong image type are each refused and leave the stored cover alone; a feed or directory
+  host outside `shows.coverHosts` is never read; robots.txt allows on 404, refuses on a Disallow, and refuses the host
+  for the run on a 5xx, a timeout or a network error; nothing is fetched without
   `enabled`; a cover is fetched once; a curator can't set `coverUpload`; an image from another site is refused.
 
 ## 4. Tabs, Featured and suggested kinds
@@ -159,11 +171,17 @@ rule so the sync shows new videos that match.
 - **Fields:** listed in the table above. `titleRules` is read by the site's staff only; `addedAt` and `addedBy` come
   from the request and can't be sent.
 - **Access:** all three routes need a curator or editor of the creator's site (signed out 401, no role 403, another
-  site's creator the same 404 as a missing one). The rule log is read by the site's curators and editors, and written
-  only by the server.
-- **Options:** `titleRules.enabled`, default `true`; the rule log's slug in `collections`.
+  site's creator the same 404 as a missing one). The rule log is read by curators and editors of the viewer's own
+  sites only, and written only by the server. Its `by` and `user` fields never reach a public read.
+- **Checked at write time:** every ID sent to show-matches must be a video of that creator, and still one a rule may
+  lift when the write happens. A channel rule, Always hide, the category filter, a person's choice and a gone video
+  are each refused. The check and the write run in one transaction, with the video's lock, a person's decision and
+  `updatedAt` read again inside it.
+- **Options:** `titleRules.enabled`, default `true`; the rule log's slug in `collections`, with a neutral default
+  (`playlists-rule-log`) that a site passes its own slug over.
 - **Tests:** the pattern limits and normalization; a rule never lifts a channel rule, Always hide, the category filter
-  or a person's choice; preview counts; show-matches respects another curator's claim; the stamp can't be forged; a
+  or a person's choice; show-matches refuses another creator's video and one a rule can no longer lift; the rule log
+  is limited to the viewer's sites and its `by` and `user` never reach a public read; preview counts; show-matches respects another curator's claim; the stamp can't be forged; a
   person can't write `ruleShown`, `shownByRule` or the rule log; every route's refusals; a long pattern on a long
   title stays fast.
 
@@ -190,11 +208,13 @@ When the classifier or the options change, an admin can see what would change be
 
 - **Code:** `planReclassify(payload, { req, creator?, show? })` runs the classifier over the chosen videos and returns
   the videos that would be shown or hidden, with their old and new kind and category. `applyPlan(payload, { req, plan
-  })` writes only those videos, and only the ones nobody has changed since the plan was made (it compares
-  `updatedAt`). A video a person decided is never in a plan.
+  })` writes only those videos, and only the ones nobody has changed since the plan was made. The plan is never
+  taken from the client: the server keeps it by an ID it hands out, or works it out again, and `plan` is that ID. For
+  each video, the lock, a person's decision and `updatedAt` are read again in the same transaction as the write, and
+  a video that changed is skipped and reported. A video a person decided is never in a plan.
 - **Access:** admins only. It spends classifier calls, so it also needs `enabled`.
-- **Tests:** a plan writes nothing; apply writes only the planned videos; a video changed after the plan is skipped
-  and reported; a locked video is never planned; a curator is refused.
+- **Tests:** a plan writes nothing; apply writes only the planned videos; a plan edited or made up by a client
+  changes nothing; a video changed after the plan is skipped and reported; a locked video is never planned; a curator is refused.
 
 ## 8. Hourly feed reads and chunked heavy work
 
@@ -254,10 +274,8 @@ Each step is its own release, 0.x, and each is safe on its own.
 
 Then the site switches, with the plugin pinned at an exact version, and its own copy is removed in the same change.
 
-## Open questions for the maintainers
+## Settled by the maintainers
 
-- The rule log's default slug. The site's slug keeps its records with no migration; a neutral default is better for
-  other sites. Proposed: a neutral default, and the site passes its own through `collections`.
-- Whether `coverUpload` (editors only) is still needed next to `logoUpload`. The site has both; one field with an
-  editors-only lock on its value may be enough.
-- Whether the live-episode choice should be per show (proposed) or per creator.
+- The rule log's slug has a neutral default, `playlists-rule-log`, and a site passes its own through `collections`.
+- `coverUpload` (editors only) and `logoUpload` both stay.
+- The live-episode choice is per show, and off by default.

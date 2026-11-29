@@ -1,5 +1,7 @@
 import type { CollectionConfig, Field, PayloadRequest } from 'payload'
 
+import type { SafeGet } from './safeFetch.js'
+
 export type SiteId = string | number
 
 /** A site's answer that may be async. */
@@ -142,6 +144,35 @@ export type PlaylistsOptions = {
   /** The site's cache: called after a sync or a person's change. */
   revalidate?: (args: { site: SiteId | null; tag: 'creators' | 'videos' }) => void
   notify?: (notice: PlaylistsNotice, ctx: { req: PayloadRequest }) => Promise<void>
+  /** Podcasts and shows. */
+  shows?: {
+    /**
+     * The site's own setting for how podcasts and shows are displayed, for creators and shows set to follow it: `keep`
+     * (under the creator), `own` (an entry of their own) or `hide`. Nothing, or any other answer, means `own`. A check
+     * that throws hides them.
+     */
+    siteDisplay?: (req: PayloadRequest) => Maybe<'keep' | 'own' | 'hide' | null | undefined>
+    /**
+     * Where covers and people's own logos are kept: an upload collection of the site. With it, each show gets
+     * `logoUpload`, `coverUpload`, `feed` and `coverFrom`, and the sync downloads a show's cover once and stores it
+     * there. Without it, a show's picture is YouTube's cover link.
+     */
+    media?: {
+      /** The upload collection's slug, e.g. `media`. */
+      collection: string
+      /** The field on that collection that holds a record's site. Default `scope.field`. */
+      siteField?: string
+      /** The fields of a new media record besides its site, such as alt text. Default `{ alt: '<name> cover' }`. */
+      data?: (args: { site: SiteId | null; creator: { id: string; name: string }; show: { playlist: string; name: string }; req: PayloadRequest }) => Maybe<Record<string, unknown>>
+    }
+    /**
+     * The hosts a cover may be downloaded from. Default YouTube's image hosts. A site that uses show feeds adds the
+     * hosts its shows' artwork lives on; `'*'` allows any public https host.
+     */
+    coverHosts?: string[]
+    /** The reader for feeds and covers; tests pass a fake. Default the plugin's own, with the limits in the README. */
+    get?: SafeGet
+  }
   labels?: { group?: string; listed?: string }
   /**
    * The admin's review view and its nav link. `reviewPath` is where it lives under the admin route (default
@@ -175,6 +206,9 @@ export type ResolvedOptions = PlaylistsOptions & {
   videosDefault: 'rules' | 'picked'
   descriptionChars: number
   adminReviewPath: string
+  /** `shows.media`, checked, with its site field filled in. Null without it. */
+  showsMedia: { collection: string; siteField: string | null; data?: NonNullable<NonNullable<PlaylistsOptions['shows']>['media']>['data'] } | null
+  coverHosts: string[]
   hideEmpty: boolean
 }
 

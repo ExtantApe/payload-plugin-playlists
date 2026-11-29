@@ -12,8 +12,8 @@ afterEach(cleanup)
 
 const paths: PageSlots['paths'] = { videos: '/watch', creator: (s) => `/watch/c/${s}`, video: (id) => `/watch/v/${id}` }
 const slots: PageSlots = { paths, pageHref: (n) => `/watch?page=${n}`, kindHref: (k) => (k ? `/watch?kind=${k}` : '/watch') }
-const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], comingSoon: false }
-const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha' }, ...extra })
+const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], comingSoon: false, shows: [] }
+const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha' }, show: null, ...extra })
 const kinds = [
   { label: 'Care', value: 'care' },
   { label: 'Build', value: 'build' },
@@ -178,7 +178,7 @@ describe('the creator list and a creator’s page', () => {
   })
 
   it('a Coming soon creator’s own page: the words, the empty state, and the site’s own wording when given', () => {
-    render(<CreatorPage result={{ creator: { ...creator, comingSoon: true }, videos: [], page: 1, pages: 1, total: 0 }} slots={{ ...slots, text: { comingSoon: 'Made-up soon words' } }} />)
+    render(<CreatorPage result={{ creator: { ...creator, comingSoon: true }, videos: [], page: 1, pages: 1, total: 0, show: null }} slots={{ ...slots, text: { comingSoon: 'Made-up soon words' } }} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
     expect(screen.getByText('Made-up soon words')).toBeTruthy()
     expect(screen.queryByText('Coming soon')).toBeNull()
@@ -191,7 +191,7 @@ describe('the creator list and a creator’s page', () => {
   })
 
   it('a creator’s page: their name as the h1, their videos under an h2 with h3 cards, and no link back to themselves on each card', () => {
-    render(<CreatorPage result={{ creator, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 2, name: 'Videos' })).toBeTruthy()
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
@@ -241,7 +241,7 @@ describe('a creator’s short name', () => {
   })
 
   it('a creator’s own page keeps the full name as its h1', () => {
-    render(<CreatorPage result={{ creator: short, videos: [], page: 1, pages: 1, total: 0 }} slots={slots} />)
+    render(<CreatorPage result={{ creator: short, videos: [], page: 1, pages: 1, total: 0, show: null }} slots={slots} />)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Made-up Alpha')
   })
 
@@ -288,7 +288,7 @@ describe('nothing is kept in the browser', () => {
     const get = vi.spyOn(Storage.prototype, 'getItem')
     render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
     render(<CreatorListPage result={{ creators: [creator] }} slots={slots} />)
-    render(<CreatorPage result={{ creator, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
     render(<VideoPage result={{ video: { ...video(3), description: '', topics: [] } }} slots={slots} />)
     fireEvent.click(screen.getByRole('button', { name: 'Play: Made-up video 3' }))
     expect(set).not.toHaveBeenCalled()

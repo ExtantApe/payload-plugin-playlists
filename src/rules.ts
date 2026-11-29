@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 /** Bump when the judging changes, so stored videos are judged again. */
 export const RULES_VERSION = 1
 
-export { YOUTUBE_IMAGE_HOSTS, youtubeImage, isVideoId, isChannelId } from './ids.js'
+export { YOUTUBE_IMAGE_HOSTS, youtubeImage, isVideoId, isChannelId, isVideoThumbnail, showCover } from './ids.js'
 import { isChannelId } from './ids.js'
 
 /** A channel ID from a pasted channel link or an ID, or null (handles need one API call). */

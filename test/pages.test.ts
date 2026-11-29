@@ -76,7 +76,7 @@ describe('the public server functions', () => {
     const r = (await listCreators(await visitor('A'))) as Doc
     expect(r.creators.map((c: Doc) => c.name).sort()).toEqual(['Made-up Alpha', 'Made-up Picked'])
     const alpha = r.creators.find((c: Doc) => c.name === 'Made-up Alpha')
-    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'comingSoon', 'id', 'name', 'shortName', 'slug', 'website'])
+    expect(Object.keys(alpha).sort()).toEqual(['avatar', 'bio', 'channels', 'comingSoon', 'id', 'name', 'shortName', 'shows', 'slug', 'website'])
     expect(alpha).toMatchObject({ slug: 'made-up-alpha', bio: 'Made-up bio', website: 'https://example.test/alpha', avatar: 'https://yt3.ggpht.com/made-up', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: channelId('alpha') }] })
     expect(Object.keys(alpha.channels[0]).sort()).toEqual(['channelId', 'handle', 'title'])
     for (const s of SECRETS) expect(JSON.stringify(r)).not.toContain(s)
@@ -86,7 +86,7 @@ describe('the public server functions', () => {
     const seen = await listVideos(await visitor('A'))
     expect(titles(seen)).toEqual(['Made-up build', 'Made-up care', 'Made-up chosen'])
     expect((seen as Doc).videos[0].title).toBe('Made-up chosen')
-    expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'thumbnail', 'title', 'youtubeId'])
+    expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'show', 'thumbnail', 'title', 'youtubeId'])
     expect((seen as Doc).videos[0]).toMatchObject({ kindLabel: 'Care', creator: { name: 'Made-up Picked', slug: 'made-up-picked' } })
     expect((seen as Doc).kinds.map((k: Doc) => k.value)).toEqual(['care', 'species-profile', 'build'])
     // With no tab options set, the first tab is the whole grid and each shown kind has its count.
@@ -123,7 +123,14 @@ describe('the public server functions', () => {
   it('a creator’s page: unlisted, asked out, another site’s and missing all get the same answer', async () => {
     const ok = (await getCreator(await visitor('A'), { slug: 'made-up-alpha' })) as Doc
     expect(ok.creator.name).toBe('Made-up Alpha')
-    expect(titles(ok)).toEqual(['Made-up build', 'Made-up care'])
+    // Every made-up video here is in the playlist of an old "own filter" rule, which still has an entry of its own:
+    // the creator's page leaves its episodes out, and the entry's page lists them.
+    expect(titles(ok)).toEqual([])
+    expect(ok.creator.shows).toEqual([{ slug: 'made-up-own-filter', name: 'Made-up own filter', kind: 'show', logo: null, comingSoon: false }])
+    const entry = (await getCreator(await visitor('A'), { slug: 'made-up-alpha', show: 'made-up-own-filter' })) as Doc
+    expect(titles(entry)).toEqual(['Made-up build', 'Made-up care'])
+    expect(entry.show).toEqual({ slug: 'made-up-own-filter', name: 'Made-up own filter', kind: 'show', logo: null, comingSoon: false })
+    expect(entry.videos[0].show).toEqual({ slug: 'made-up-own-filter', name: 'Made-up own filter', logo: null, own: true })
     const missing = await getCreator(await visitor('A'), { slug: 'no-such-creator' })
     expect(missing).toEqual({ error: { code: 'notFound', message: MESSAGES.notFound } })
     for (const slug of ['made-up-unlisted', 'made-up-asked-out', 'made-up-beta', '', 5, { like: 'made' }, undefined]) expect(await getCreator(await visitor('A'), { slug })).toEqual(missing)
@@ -205,8 +212,6 @@ describe('the fields the site’s pages read', () => {
     ['where[website][like]=example.test', ['Made-up Alpha']],
     ['where[channels.handle][equals]=@alpha', ['Made-up Alpha']],
     ['where[channels.channelId][exists]=true', ['Made-up Alpha']],
-    ['where[channels.playlists.showName][like]=own filter', ['Made-up Alpha']],
-    ['where[shows.playlist][equals]=PLshow', ['Made-up Alpha']],
     ['where[showsDisplay][equals]=own', ['Made-up Alpha']],
     ['where[videosDefault][equals]=picked', ['Made-up Picked']],
     ['where[or][0][videosDefault][equals]=rules&where[or][1][name][equals]=x', ['Made-up Alpha']],
@@ -217,6 +222,19 @@ describe('the fields the site’s pages read', () => {
       expect(r.status).toBe(200)
       expect((r.body.docs as Doc[]).map((d) => d.name).sort()).toEqual(names)
     })
+
+  // Since 2026-11-29 a show row's fields are read but not filtered on by the public (see docs/decisions.md).
+  it('a visitor reads a creator’s shows but is refused a filter on a show row’s field', async () => {
+    const r = await h.rest(`/creators?where[shows.playlist][equals]=PLshow&depth=0`, { site: 'A' })
+    expect(r.status).toBeGreaterThanOrEqual(400)
+    expect(JSON.stringify(r.body)).not.toContain('Made-up Alpha')
+    // The old own-filter name follows the same rule; the rule's playlist stays public to filter on.
+    const old = await h.rest(`/creators?where[channels.playlists.showName][like]=own filter&depth=0`, { site: 'A' })
+    expect(old.status).toBeGreaterThanOrEqual(400)
+    const byPlaylist = await h.rest(`/creators?where[channels.playlists.playlist][equals]=PLown&depth=0`, { site: 'A' })
+    expect(byPlaylist.status).toBe(200)
+    expect((byPlaylist.body.docs as Doc[]).map((d) => d.name)).toEqual(['Made-up Alpha'])
+  })
 
   const videoFilters: [string, string[]][] = [
     ['where[title][like]=care', ['Made-up care']],
