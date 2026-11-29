@@ -198,7 +198,7 @@ export default async function Page({ searchParams }) {
 Playlists imports no other plugin and needs none. It works with only Payload and MongoDB.
 
 Things it can work with, all optional and wired by the site:
-- **Notifications:** pass its send function as `notify`, so curators get the digest and editors hear when a sync stops.
+- **Notifications:** your site writes the `notify` function Playlists asks for and has it call that plugin's, choosing who hears about waiting reviews and stopped syncs. The two functions take different arguments, so you can't pass one in as the other.
 - **AI Budget:** wrap your `classify` with its budget check. Over budget, videos wait unclassified, so they don't show.
 - **A multi-tenant plugin:** it adds the site field; Playlists reads it through `scope`.
 
