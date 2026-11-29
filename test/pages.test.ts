@@ -89,6 +89,9 @@ describe('the public server functions', () => {
     expect(Object.keys((seen as Doc).videos[0]).sort()).toEqual(['creator', 'duration', 'embeddable', 'id', 'kind', 'kindLabel', 'publishedAt', 'thumbnail', 'title', 'youtubeId'])
     expect((seen as Doc).videos[0]).toMatchObject({ kindLabel: 'Care', creator: { name: 'Made-up Picked', slug: 'made-up-picked' } })
     expect((seen as Doc).kinds.map((k: Doc) => k.value)).toEqual(['care', 'species-profile', 'build'])
+    // With no tab options set, the first tab is the whole grid and each shown kind has its count.
+    expect((seen as Doc).featured).toBe(false)
+    expect((seen as Doc).tabs).toEqual([{ kind: null, label: null, count: 3 }, { kind: 'care', label: 'Care', count: 2 }, { kind: 'species-profile', label: 'Species profile', count: 0 }, { kind: 'build', label: 'Build', count: 1 }])
     for (const p of [member, curator, staff, admin]) expect(await listVideos(await reqOf(p, 'A'))).toEqual(seen)
     expect(await listCreators(await reqOf(admin, 'A'))).toEqual(await listCreators(await visitor('A')))
     for (const s of SECRETS) expect(JSON.stringify(seen)).not.toContain(s)

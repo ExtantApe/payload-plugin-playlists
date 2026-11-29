@@ -30,6 +30,7 @@ export const TEXT = {
   pageOf: 'Page {page} of {pages}',
   type: 'Type',
   allTypes: 'All types',
+  featured: 'Featured',
   by: 'By',
   published: 'Published',
   length: 'Length',
@@ -265,6 +266,16 @@ export function CreatorPage({ result, slots }: { result: Result<CreatorPageData>
   )
 }
 
+/**
+ * The kind tabs after the first. A shown kind always has its tab. A kind with a tab of its own has one once it has a
+ * video, or while it's the one chosen, so an empty tab isn't offered. Data without `tabs` falls back to `kinds`.
+ */
+function tabsToShow(data: VideosData): { label: string; value: string }[] {
+  if (!Array.isArray(data.tabs)) return data.kinds
+  const shown = new Set(data.kinds.map((k) => k.value))
+  return data.tabs.filter((tab) => tab.kind !== null && (shown.has(tab.kind) || tab.count > 0 || tab.kind === data.kind)).map((tab) => ({ label: tab.label ?? tab.kind!, value: tab.kind! }))
+}
+
 /** The video grid page, with the site's topic filter above it and a kind filter as plain links. */
 export function VideosPage({ result, slots }: { result: Result<VideosData>; slots: PageSlots }) {
   const t = words(slots)
@@ -275,12 +286,12 @@ export function VideosPage({ result, slots }: { result: Result<VideosData>; slot
       {(data) => (
         <>
           {TopicFilter ? <TopicFilter topic={data.topic} kind={data.kind} /> : null}
-          {slots.kindHref && data.kinds.length > 1 ? (
+          {slots.kindHref && tabsToShow(data).length > 1 ? (
             <nav aria-label={t.type} className="wl-kinds">
               <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 1rem', display: 'flex', flexWrap: 'wrap', gap: '0 1rem' }}>
-                {[{ label: t.allTypes, value: null as string | null }, ...data.kinds].map((k) => (
+                {[{ label: data.featured ? t.featured : t.allTypes, value: null as string | null }, ...tabsToShow(data)].map((k) => (
                   <li key={k.value ?? ''}>
-                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'true' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
+                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'page' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
                       {k.label}
                     </a>
                   </li>

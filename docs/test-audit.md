@@ -2,6 +2,22 @@
 
 Newest first.
 
+## 2026-11-29: tabs merged with coming soon
+
+- **Changed:** `test/shortNames.test.ts` now expects an empty creator to be marked Coming soon in the list, since a creator with no video showing is listed only with the mark. `test/client/pages.test.tsx`'s byline test passes the grid's `tabs` and `featured` keys, which `VideosPage` now reads. Neither change loosens what the tests check.
+- **Kept:** every test from both sides, and the made-up Payload in `test/transactions.test.ts` answers both `count` and `findDistinct`. The full suite: 460 passed, 2 skipped without the parity snapshot.
+- **Not tested:** a real Payload admin, a browser, a screen reader, GraphQL, the SQL adapters.
+
+## 2026-11-29: tabs, Featured and suggested kinds
+
+- **Promises:** the first tab shows only the Featured kinds when some are named, and otherwise everything but the own-tab kinds; an own-tab kind shows in its own tab and no other; a suggested kind is hidden by the sync, waits in the review queue under any creator, and shows only in its own tab after a curator's yes; counts are what a visitor would see, per site and per topic; the grid is the same for every role; a bad option stops startup; with nothing set, nothing changes.
+- **Added** (`test/tabs.test.ts`, 16 tests): three site setups (all three options, only an own-tab kind, none) over the same made-up videos: shown, hidden, waiting, chosen from outside the shown kinds, with no kind, and on another site. Each tab's list and count; the counts equal to each tab's total whichever tab is open; five kinds of signed-in person against a visitor on three tabs; site B's own tabs and a request with no site; a topic's list and counts; a kind outside `kinds` refused. A real sync on a made-up YouTube and classifier: the suggested reason under a rules creator and a picked one, a rule hiding first, a plain hidden type staying out of the queue, the queue and its count for the site's curator and for another site's, nothing public before a yes, a yes and a no, and a second sync leaving both alone. A video moved to another kind leaving the queue. The options: defaults, the union of own-tab and suggested kinds, the order of tabs, `tabWhere` in each of its three forms, six bad values for each list, and the two contradictions.
+- **Added** (`test/client/pages.test.tsx`, 1 test): the Featured label and the site's own wording, an empty own-tab link left out and drawn while open, the 44 pixel targets, and data without `tabs`.
+- **Changed:** `test/pages.test.ts` expects `tabs` and `featured` with no options set. `test/transactions.test.ts` gives its made-up Payload a `count` and checks each tab count is made as the visitor, with access checked, on the request's transaction.
+- **Seen to fail:** ten one-line changes, each put back afterward: each branch of `tabWhere` removed, counts read with access off, the suggested reason not written, the queue without its suggested branch and without its kind check, each of the two startup refusals removed, the topic's first tab filtered like the grid's, and suggested kinds left out of the own-tab list.
+- **Skipped, with why:** the digest for suggested videos, because it counts with the same `waitingWhere` the queue test reads; `overrides` on the new options, because they add no field or access rule; `scripts/mutate.py` has no new entries.
+- **Changed:** the open tab's link is expected to carry `aria-current="page"` in the kind filter and both tabs tests. With `"true"` back, two tests failed; put back.
+- **Not tested:** the admin's review view with a suggested video, a browser, a screen reader, GraphQL, the SQL adapters.
 ## 2026-11-29: coming soon and empty creators
 
 - **Promises:** the creator list leaves out a creator with no video a visitor can see; a marked creator is listed while empty with the mark; public answers hide the mark once a video shows, with the stored value unchanged, and show it again if the video is hidden; hidden, gone, feed-only and waiting videos never count, and neither do an unlisted or asked-out creator's or another site's; the list is the same for every role; a creator's page answers when empty; a site's curators, editors and admins set the mark; a curator changes nothing else on a creator, and inside `shows` only the mark on rows already there; another site's staff, a member and a signed-out visitor are refused; an override can't open it; the public reads both marks on their own site only; `listing.hideEmpty` takes only `true` or `false`.
