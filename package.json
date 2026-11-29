@@ -1,6 +1,6 @@
 {
   "name": "@extantape/payload-plugin-playlists",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Playlists for Payload: a curated list of YouTube creators for your site, with rules per channel, RSS checks before any Data API call, a daily unit cap, a curator's yes where you want one, and click-to-play youtube-nocookie embeds.",
   "homepage": "https://github.com/ExtantApe/payload-plugin-playlists#readme",
   "bugs": {
