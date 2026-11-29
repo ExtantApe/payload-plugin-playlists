@@ -5,6 +5,7 @@ import { curateSites, exactlyTrue, holds, idOf, isAdmin } from './access.js'
 import { AlreadyDecided } from './errors.js'
 import { ledger } from './ledger.js'
 import { optionsOf } from './sync.js'
+import { suggestedReason } from './tabs.js'
 import type { ResolvedOptions, SiteId } from './types.js'
 
 export { AlreadyDecided }
@@ -42,17 +43,20 @@ export async function reviewVideo(payload: Payload, args: { req: PayloadRequest;
 
 /**
  * What waits for a curator: no choice yet, not gone, from a listed creator who hasn't asked to be left out, and either
- * passed the rules under a "picked" creator, or came from the feed only (unchecked by the rules). `sites` keeps it to
+ * passed the rules under a "picked" creator, or came from the feed only (unchecked by the rules), or is of a
+ * suggested kind. `sites` keeps it to
  * one site, or a list of them; `null` is every site.
  */
 export function waitingWhere(sites: SiteId | SiteId[] | null, o: ResolvedOptions): Where {
+  // A suggested kind waits whatever its creator's "Which videos": the sync marked it, and its kind is still a suggested one.
+  const suggested: Where[] = o.suggestedKinds.length ? [{ and: [{ kind: { in: o.suggestedKinds } }, { hiddenReason: { in: o.suggestedKinds.map(suggestedReason) } }] }] : []
   const and: Where[] = [
     { or: [{ choice: { exists: false } }, { choice: { equals: null } }] },
     { unavailable: { not_equals: true } },
     { shown: { not_equals: true } },
     { 'creator.listed': { equals: true } },
     { 'creator.doNotFeature': { not_equals: true } },
-    { or: [{ and: [{ passedRules: { equals: true } }, { curation: { not_equals: 'rules' } }] }, { source: { equals: 'rss' } }] },
+    { or: [{ and: [{ passedRules: { equals: true } }, { curation: { not_equals: 'rules' } }] }, { source: { equals: 'rss' } }, ...suggested] },
   ]
   if (o.scope.field && sites !== null) and.push({ [o.scope.field]: Array.isArray(sites) ? { in: sites } : { equals: sites } })
   return { and }

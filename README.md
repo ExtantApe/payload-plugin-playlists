@@ -2,7 +2,7 @@
 
 Playlists for Payload: a curated list of YouTube creators for your site, with rules per channel, RSS checks before any Data API call, a daily unit cap, a curator's yes where you want one, and click-to-play youtube-nocookie embeds.
 
-**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 397 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have their fields but no display or detection yet.
+**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. It hasn’t been tried on a live site. Everything runs on fakes only: 420 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Podcasts and shows have their fields but no display or detection yet.
 
 ## What it does
 
@@ -17,6 +17,7 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 - One review digest a day per site when videos wait (nothing for an empty queue), and one at once past 25 waiting, through your `notify`. Each goes at most once a day, and the daily one is skipped on a day the "at once" one already went. A send that fails is tried again on the next run.
 - A review queue in the admin (`/admin/playlists-review`) for curators: every waiting video with "Always show" and "Always hide" buttons named with its title, a player to watch it in place, and a live region that says what was saved or refused. The admin nav shows how many wait.
 - A "Sync now" button on each creator, for the site's editors. It reads the creator in full and re-checks its videos, through the same unit ledger, daily cap and run lock, so two clicks run one sync and the second gets "syncing already". A creator rests 10 minutes after any sync before the button works again, and a site can be given its own share of the day's units.
+- The video grid has tabs. The first can be a Featured tab of the kinds you name. A kind can have a tab to itself and stay off the first tab. A kind can be one the sync only suggests: its videos wait in the review queue and show in their own tab after a curator's yes.
 - Server functions and page components for the public pages: the creator list, a creator's page, the video grid, and a video's page with the player. The site mounts them in its own routes.
 - The `Player` component shows the thumbnail and a real button named "Play: <title>". YouTube's player (youtube-nocookie.com) loads only after the click, and focus moves to it. A video YouTube won't let be embedded gets a "Watch on YouTube" link instead.
 
@@ -131,6 +132,9 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `curation.urgentAt` | 25 | Waiting videos that send the digest at once |
 | `goneVideos.mode` | `keep` | `clear` empties YouTube's title, description, thumbnail, duration and playlists of a video gone longer than `clearAfterDays` (30), keeping its ID, the curator's choice, its kind and its topic links. With `keep`, `sweepGoneVideos` does nothing. |
 | `kinds`, `shownKinds`, `topicKinds` | a short neutral list | What the classifier may answer, what shows, what may go on topic pages. Pass `kinds` without `shownKinds` and nothing shows by the rules. |
+| `featuredKinds` | none | The kinds on the grid's first tab, which the pages then call Featured. Left out or empty, the first tab is every video a visitor may see except the own-tab kinds. Values from `kinds`, and none from `ownTabKinds` or `suggestedKinds`, or startup stops. |
+| `ownTabKinds` | none | Kinds that show only in a tab of their own, never on the first tab. Values from `kinds`. |
+| `suggestedKinds` | none | Kinds the sync only suggests. A video of one stays hidden and waits in the review queue, whatever its creator's "Which videos", until a curator says Always show. Each gets a tab of its own. Values from `kinds`, and none from `shownKinds`, or startup stops. Adding one re-judges stored videos on the next sync. |
 | `topics` | none | Topic pages (`relationTo`, the site's field names, `resolve(name, req)`) |
 | `classify` | none: nothing shows by the rules | `(videos, { req })`, each `{ key, title, description, channel }` |
 | `classifyDescriptionChars` | 700 | How much of each description the classifier gets; 0 sends titles only |
@@ -183,12 +187,14 @@ export default async function Page({ searchParams }) {
 |---|---|---|
 | `listCreators(req)` | `{ creators }` | `CreatorListPage` |
 | `getCreator(req, { slug, page? })` | `{ creator, videos, page, pages, total }` | `CreatorPage` |
-| `listVideos(req, { page?, perPage?, kind?, topic? })` | `{ videos, page, pages, total, kinds, kind, topic }` | `VideosPage` (and `VideoGrid` on its own) |
+| `listVideos(req, { page?, perPage?, kind?, topic? })` | `{ videos, page, pages, total, kinds, tabs, featured, kind, topic }` | `VideosPage` (and `VideoGrid` on its own) |
 | `getVideo(req, { youtubeId })` | `{ video }` | `VideoPage`, with the click-to-play `Player` |
 | `reviewQueue(req, { page?, site? })` | `{ rows, total, page, pages }`, staff only | `ReviewQueue` from `/client` (the admin view uses it) |
 
 - Each answers plain JSON, or `{ error: { code, message } }` with a message a page can show as it is. `isError(result)` tells them apart. Codes: `notFound`, `badInput`, `signIn`, `notStaff`, `generic`.
 - The four public functions read as a signed-out visitor of the request's site, whoever is signed in, through the collections' own read access. A curator sees on the public pages what everyone sees. A hidden video, an unlisted creator and one that doesn't exist all answer `notFound`.
+- `listVideos` answers `tabs`: the first tab (`kind: null`), then your shown kinds, then the own-tab kinds, each as `{ kind, label, count }`. `count` is how many videos a visitor would see on that tab, read through the videos' own access, under the topic asked for. That's one count per tab that isn't open, on each call. `featured` says whether the first tab is your `featuredKinds`. With no `kind`, the grid is the first tab. With a `topic` and no `kind`, the list keeps every kind. `kinds` is unchanged. `tabWhere(options, kind)` and `tabsOf(options)` come from the package root and `/server` for a site that builds its own queries.
+- `VideosPage` draws the tabs as links through `kindHref`. The first is "Featured" when `featured` is true and "All types" otherwise (`text.featured`, `text.allTypes`). An own-tab kind's link shows once it has a video, or while it's the open tab. The counts aren't drawn.
 - The only filters are `kind` (one of your `kinds`), `topic` (a topic's id; only videos on topic pages automatically or by a curator's yes) and the page. Anything else in the input is ignored or refused.
 - Slots, all props: `Shell` (your page layout: it gets `title` and draws the `<main>` and `<h1>`), `Empty` (your empty state), `TopicFilter` (your topic picker above the grid; the plugin doesn't know your topics), `text` (your wording), `locale`, and `paths`, `pageHref`, `kindHref` for links. Each has a plain default except `paths`.
 - The pages are one column that widens into a grid, with real headings, lists, `<time>` and named navs, links and buttons at least 44 pixels, and kinds said in words. They store nothing in the browser: no cookies, no web storage.

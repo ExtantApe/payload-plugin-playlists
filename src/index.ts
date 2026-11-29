@@ -10,4 +10,5 @@ export { dataApi, YouTubeError, seconds, type YtVideo, type YtChannel } from './
 export { dayOf } from './ledger.js'
 export { isDue, lastSlot, recheckDue, fullDue, DAYS } from './schedule.js'
 export { SYNC_CONTEXT, creatorMode } from './collections.js'
+export { suggestedReason, tabsOf, tabWhere } from './tabs.js'
 export type * from './types.js'

@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-11-29: tabs, Featured and suggested kinds
+
+- **Promises:** the first tab shows only the Featured kinds when some are named, and otherwise everything but the own-tab kinds; an own-tab kind shows in its own tab and no other; a suggested kind is hidden by the sync, waits in the review queue under any creator, and shows only in its own tab after a curator's yes; counts are what a visitor would see, per site and per topic; the grid is the same for every role; a bad option stops startup; with nothing set, nothing changes.
+- **Added** (`test/tabs.test.ts`, 16 tests): three site setups (all three options, only an own-tab kind, none) over the same made-up videos: shown, hidden, waiting, chosen from outside the shown kinds, with no kind, and on another site. Each tab's list and count; the counts equal to each tab's total whichever tab is open; five kinds of signed-in person against a visitor on three tabs; site B's own tabs and a request with no site; a topic's list and counts; a kind outside `kinds` refused. A real sync on a made-up YouTube and classifier: the suggested reason under a rules creator and a picked one, a rule hiding first, a plain hidden type staying out of the queue, the queue and its count for the site's curator and for another site's, nothing public before a yes, a yes and a no, and a second sync leaving both alone. A video moved to another kind leaving the queue. The options: defaults, the union of own-tab and suggested kinds, the order of tabs, `tabWhere` in each of its three forms, six bad values for each list, and the two contradictions.
+- **Added** (`test/client/pages.test.tsx`, 1 test): the Featured label and the site's own wording, an empty own-tab link left out and drawn while open, the 44 pixel targets, and data without `tabs`.
+- **Changed:** `test/pages.test.ts` expects `tabs` and `featured` with no options set. `test/transactions.test.ts` gives its made-up Payload a `count` and checks each tab count is made as the visitor, with access checked, on the request's transaction.
+- **Seen to fail:** ten one-line changes, each put back afterward: each branch of `tabWhere` removed, counts read with access off, the suggested reason not written, the queue without its suggested branch and without its kind check, each of the two startup refusals removed, the topic's first tab filtered like the grid's, and suggested kinds left out of the own-tab list.
+- **Skipped, with why:** the digest for suggested videos, because it counts with the same `waitingWhere` the queue test reads; `overrides` on the new options, because they add no field or access rule; `scripts/mutate.py` has no new entries.
+- **Not tested:** the admin's review view with a suggested video, a browser, a screen reader, GraphQL, the SQL adapters.
+
 ## 2026-11-28: a test database that fails to start
 
 - **Promises:** every test removes what it created, pass or fail. A taken port gets three attempts and any other start error is thrown at once; a failing cleanup doesn't hide the start error; a failed start leaves no data folder; `afterAll` still stops MongoDB when setup failed or Payload fails to close; the harness's mongods have no Unix socket, so a launch that fails for real leaves nothing in /tmp.
