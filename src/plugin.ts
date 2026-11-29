@@ -1,6 +1,8 @@
 import type { Config, Plugin } from 'payload'
 
+import { keepQueryGuardLast } from './access.js'
 import { creatorsCollection, PACKAGE, usageCollection, videosCollection } from './collections.js'
+import { YOUTUBE_IMAGE_HOSTS } from './ids.js'
 import { keepNoCopy, keepShape } from './noCopy.js'
 import { functionsOf, protect } from './protect.js'
 import type { Option, ResolvedOptions, PlaylistsOptions } from './types.js'
@@ -66,8 +68,14 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   const values = new Set(kinds.map((k) => k.value))
   const shownKinds = options.shownKinds ?? (options.kinds ? [] : DEFAULT_SHOWN_KINDS)
   const topicKinds = options.topicKinds ?? shownKinds
-  for (const [name, list] of [['shownKinds', shownKinds], ['topicKinds', topicKinds]] as const)
+  const featuredKinds = options.featuredKinds ?? []
+  const suggestedKinds = options.suggestedKinds ?? []
+  const ownTab = options.ownTabKinds ?? []
+  for (const [name, list] of [['shownKinds', shownKinds], ['topicKinds', topicKinds], ['featuredKinds', featuredKinds], ['ownTabKinds', ownTab], ['suggestedKinds', suggestedKinds]] as const)
     if (!Array.isArray(list) || list.some((k) => !values.has(k))) fail(`\`${name}\` must list values from \`kinds\`.`)
+  if (suggestedKinds.some((k) => shownKinds.includes(k))) fail('`suggestedKinds` can’t name a kind from `shownKinds`. A shown kind passes by the rules, and a suggested kind waits for a curator.')
+  const ownTabKinds = [...new Set([...ownTab, ...suggestedKinds])]
+  if (featuredKinds.some((k) => ownTabKinds.includes(k))) fail('`featuredKinds` can’t name a kind from `ownTabKinds` or `suggestedKinds`. Those show only in their own tab.')
   if (options.topics !== undefined) {
     const t = options.topics
     if (!t || typeof t.relationTo !== 'string' || !t.relationTo || !isFn(t.resolve)) fail('`topics` needs `relationTo` and `resolve(name, req)`.')
@@ -89,6 +97,22 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   }
   const tr = options.titleRules
   if (tr !== undefined && (!tr || typeof tr !== 'object' || Array.isArray(tr) || (tr.enabled !== undefined && typeof tr.enabled !== 'boolean'))) fail('`titleRules` must be `{ enabled?: boolean }`, or left out.')
+  const shows = options.shows
+  if (shows !== undefined && (!shows || typeof shows !== 'object')) fail('`shows` must be an object, or left out.')
+  for (const k of ['siteDisplay', 'get'] as const) if (shows?.[k] !== undefined && !isFn(shows[k])) fail(`\`shows.${k}\` must be a function, or left out.`)
+  const coverHosts = shows?.coverHosts ?? YOUTUBE_IMAGE_HOSTS
+  if (!Array.isArray(coverHosts) || !coverHosts.length || coverHosts.some((h) => typeof h !== 'string' || !(h === '*' || /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h)))) fail('`shows.coverHosts` must list host names in lowercase, such as "images.example.com", or "*" for any public host.')
+  let showsMedia: ResolvedOptions['showsMedia'] = null
+  if (shows?.media !== undefined) {
+    const m = shows.media
+    if (!m || typeof m !== 'object' || typeof m.collection !== 'string' || !m.collection) fail('`shows.media` needs `collection`, the slug of an upload collection.')
+    const target = (config.collections ?? []).find((c) => c.slug === m.collection)
+    if (!target) fail(`\`shows.media.collection\` names "${m.collection}", which isn’t a collection here.`)
+    if (!target!.upload) fail(`\`shows.media.collection\` names "${m.collection}", which isn’t an upload collection.`)
+    if (m.siteField !== undefined && (typeof m.siteField !== 'string' || !m.siteField)) fail('`shows.media.siteField` must name the field that holds a media record’s site, or be left out.')
+    if (m.data !== undefined && !isFn(m.data)) fail('`shows.media.data` must be a function, or left out.')
+    showsMedia = { collection: m.collection, siteField: m.siteField ?? scope.field ?? null, data: m.data }
+  }
   const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ...(options.collections ?? {}) }
   const existing = new Set((config.collections ?? []).map((c) => c.slug))
   for (const slug of Object.values(collections)) if (existing.has(slug)) fail(`the config already has a "${slug}" collection. Remove it: the plugin adds it.`)
@@ -99,6 +123,9 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     kinds,
     shownKinds,
     topicKinds,
+    featuredKinds: [...new Set(featuredKinds)],
+    ownTabKinds,
+    suggestedKinds: [...new Set(suggestedKinds)],
     curationLevel,
     urgentAt,
     goneMode,
@@ -113,6 +140,8 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     videosDefault,
     descriptionChars,
     adminReviewPath,
+    showsMedia,
+    coverHosts: [...coverHosts],
     hideEmpty,
     titleRules: { enabled: tr?.enabled !== false },
   }
@@ -139,10 +168,11 @@ export const playlists =
       ...config,
       collections: [...(config.collections ?? []), ...collections],
       custom: { ...config.custom, playlists: o },
-      // Runs after the site's own onInit and those of plugins listed before Playlists. It keeps the shape check on the
-      // plugin's collections and keeps duplicating off. A plugin listed after Playlists can still run code after this.
+      // Runs after the site's own onInit and those of plugins listed before Playlists. It keeps the query guard last, the shape
+      // check on the plugin's collections and duplicating off. A plugin listed after Playlists can still run code after this.
       onInit: async (payload) => {
         await config.onInit?.(payload)
+        keepQueryGuardLast(payload, Object.values(o.collections))
         keepShape(payload, Object.values(o.collections))
         keepNoCopy(payload, Object.values(o.collections))
       },

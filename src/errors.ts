@@ -23,3 +23,11 @@ export class NotLiftable extends APIError {
     this.name = 'NotLiftable'
   }
 }
+
+/** A show's logo or cover that isn't an image of the creator's own site. */
+export class OtherSiteImage extends APIError {
+  constructor() {
+    super('A show’s logo and cover must be images from the creator’s own site.', 400, undefined, true)
+    this.name = 'OtherSiteImage'
+  }
+}

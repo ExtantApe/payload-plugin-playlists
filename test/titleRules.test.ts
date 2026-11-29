@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { TITLE_RULE_SAVE } from '../src/collections.js'
 import { checkOptions, cleanPattern, isWriteConflict, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
+import { HELD_FOR_SHOWS } from '../src/shows.js'
 import { fakeYoutube } from './fakeYoutube.js'
 import { as, channelId, person, scope, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
@@ -195,6 +196,25 @@ describe('showing matches', () => {
     expect((await get(decided)).choice).toBe('hide')
   })
 
+  it('never shows an episode of a hidden podcast or show, or a video waiting to find out whether it is one; the preview leaves them out', async () => {
+    const c = await creator({ shows: [{ playlist: 'PLmadeUpTitleHidden', name: 'Made-up hidden show', kind: 'show', display: 'hide' }, { playlist: 'PLmadeUpTitleOpen', name: 'Made-up open show', kind: 'podcast', display: 'own' }] })
+    const episode = await video(c, 'Live Q&A hidden episode', { playlists: ['PLmadeUpTitleHidden'], kind: 'vlog', passedRules: false, hiddenReason: 'Type: vlog' })
+    const held = await video(c, 'Live Q&A held', { passedRules: false, hiddenReason: HELD_FOR_SHOWS })
+    const open = await video(c, 'Live Q&A open episode', { playlists: ['PLmadeUpTitleOpen'], kind: 'vlog', passedRules: false, hiddenReason: 'Type: vlog' })
+    const p = await titleMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a' })
+    expect(p.matches.map((m) => m.id)).toEqual([open])
+    const r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a', ids: [episode, held, open] })
+    expect(r.shown).toBe(1)
+    expect(r.refused).toEqual([
+      { id: episode, reason: 'Its podcast or show is hidden.' },
+      { id: held, reason: 'It may be an episode of a hidden podcast or show.' },
+    ])
+    for (const id of [episode, held]) expect((await get(id)).choice ?? null).toBeNull()
+    expect((await get(open)).choice).toBe('show')
+    const pub = await payload.find({ collection: 'videos', ...as(null, 'A'), where: { id: { in: [episode, held, open] } } })
+    expect(pub.docs.map((d) => String(d.id))).toEqual([open])
+  })
+
   it('a curator showing and another curator hiding the same video at once: exactly one decides', async () => {
     const c = await creator()
     const id = await video(c, 'Live Q&A race')
@@ -384,6 +404,45 @@ describe('saving rules', () => {
     expect(once).toBe(false)
     const rows = ((await getCreator(c)).titleRules as Doc[]).map((x) => [x.pattern, x.enabled])
     expect(rows).toEqual([['Workshop', false], ['Live Q&A', true]])
+  })
+
+  it('a creator moved to another site after the person was checked answers 404, and no rule is saved', async () => {
+    const c = await creator()
+    const realFind = payload.findByID.bind(payload)
+    let once = true
+    ;(payload as { findByID: unknown }).findByID = async (args: Parameters<Payload['findByID']>[0]) => {
+      const doc = await realFind(args as never)
+      if (once && args.collection === 'creators' && String(args.id) === c) {
+        once = false
+        // An admin moves the creator to site B between the route's check and its write.
+        await payload.update({ collection: 'creators', id: c, data: { tenant: 'B' } as never, ...as(admin, 'A') })
+      }
+      return doc
+    }
+    let status: number | undefined
+    try {
+      await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A' })
+    } catch (error) {
+      status = (error as { status?: number }).status
+    } finally {
+      ;(payload as { findByID: unknown }).findByID = realFind
+    }
+    expect(once).toBe(false)
+    expect(status).toBe(404)
+    const stored = await getCreator(c)
+    expect(stored.tenant).toBe('B')
+    expect(stored.titleRules ?? []).toEqual([])
+    // An admin's save isn't tied to a site.
+    expect((await saveTitleRule(payload, { req: reqOf(admin), creator: c, pattern: 'Live Q&A' })).added).toBe(true)
+  })
+
+  it('the save applies only to the creator it was made for: a write on another creator with it is checked as usual', async () => {
+    const c1 = await creator()
+    const c2 = await creator()
+    const save = { pattern: 'Made-up series', creator: c1, admin: false, site: 'A' }
+    await expect(payload.update({ collection: 'creators', id: c2, data: { titleRules: [{ pattern: 'Other' }] } as never, ...as(curator, 'A'), context: { site: 'A', [TITLE_RULE_SAVE]: save } })).rejects.toMatchObject({ status: 403 })
+    expect((await getCreator(c2)).titleRules ?? []).toEqual([])
+    expect((await getCreator(c1)).titleRules ?? []).toEqual([])
   })
 
   it('several people saving rules at once: each gets a 200 or a clean 409, never a 500, and every saved rule is kept', async () => {
