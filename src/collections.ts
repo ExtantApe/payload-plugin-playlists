@@ -28,7 +28,9 @@ export function curatorFields(o: ResolvedOptions): string[] {
 }
 
 /** The fields a curator may change on a creator of their site; everything else needs an editor. */
-export const CREATOR_CURATOR_FIELDS = ['shortName']
+export const CREATOR_CURATOR_FIELDS = ['shortName', 'comingSoon']
+/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
+export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['comingSoon'] }
 
 /**
  * Fields the public never reads, filters or sorts on: only an admin and the record's own site's curators and editors.
@@ -112,15 +114,26 @@ function sameDeep(a: unknown, b: unknown): boolean {
   if (p || q) return idOf(x) === idOf(y)
   return x === y
 }
-const SYSTEM_KEYS = new Set(['id', '_id', 'createdAt', 'updatedAt', '_order'])
+
+/** Whether two lists have the same rows in the same order, leaving the named fields out of the comparison. */
+function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
+  const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
+  return sameDeep(strip(a), strip(b))
+}
+/**
+ * Keys Payload sets on every write, left out of a curator's comparison. `createdAt` and `_order` aren't among them:
+ * a curator who sends either must send the stored value, so a record's age and its place in the list stay with editors.
+ */
+const PAYLOAD_SET_KEYS = new Set(['id', '_id', 'updatedAt'])
 
 /**
  * People only write to their own sites: a new record goes on a site the writer edits, and a record's site never
  * changes except by an admin. Someone who curates the record's site without editing it changes only the fields in
- * `curatorMay`. Writes without a person (the site's own Local API calls, the sync) aren't checked here;
+ * `curatorMay`, and inside the lists named in `rowFields` only those fields of the rows already there.
+ * Writes without a person (the site's own Local API calls, the sync) aren't checked here;
  * access already covers people.
  */
-function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => string[]): CollectionBeforeChangeHook {
+function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => string[], rowFields: Record<string, string[]> = {}): CollectionBeforeChangeHook {
   return async ({ data, originalDoc, operation, req, context }) => {
     if (!req.user || isSync(context)) return data
     if (await isAdmin(o, req)) return data
@@ -134,7 +147,12 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
     if (!holds(o, editSites, field ? originalDoc?.[field] : null)) {
       // A curator, not an editor of this site: only the curators' own fields may change.
       const allowed = new Set(curatorMay(o))
-      for (const [k, v] of Object.entries(data)) if (!allowed.has(k) && !SYSTEM_KEYS.has(k) && k !== field && !sameDeep(v, originalDoc?.[k])) throw new Forbidden(req.t)
+      for (const [k, v] of Object.entries(data)) {
+        if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
+        const inRows = rowFields[k]
+        if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
+        throw new Forbidden(req.t)
+      }
     }
     return data
   }
@@ -479,7 +497,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     endpoints: [syncNowEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS), channelIdsFromLinks, creatorSyncState, placeAlphabetically(o)],
+      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],

@@ -28,7 +28,7 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 | Who | What |
 |---|---|
 | Signed-out visitor, or signed in with no role | Videos that are shown, not gone, from a listed creator who hasn't asked not to be featured, and either a curator's "Always show" or a `rules` creator, on the visitor's site. Listed creators. With scope and no site, nothing. |
-| Curator of a site | Every creator and video of that site, and its review queue. Changes only `shown`, `choice`, `kind`, `locked` and the topic fields on a video, and only `shortName` on a creator. Can't add or delete either. |
+| Curator of a site | Every creator and video of that site, and its review queue. Changes only `shown`, `choice`, `kind`, `locked` and the topic fields on a video, and only `shortName` on a creator. Can't add or delete either, or change either's `createdAt` or place in the list (`_order`), so can't reorder creators. |
 | Editor of a site | Creates, changes and deletes creators and videos of that site, and runs Sync now on its creators. Can't move a record to another site. |
 | Admin | Everything. |
 

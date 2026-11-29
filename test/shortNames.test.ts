@@ -1,7 +1,7 @@
 import { createLocalReq, type CollectionConfig, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { creatorDisplayName, creatorFullName, CREATOR_CURATOR_FIELDS, DAYS, SHORT_NAME_MAX } from '../src/index.js'
+import { creatorDisplayName, creatorFullName, CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS, DAYS, SHORT_NAME_MAX } from '../src/index.js'
 import { getCreator, getVideo, listCreators, listVideos } from '../src/server/index.js'
 import { as, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
@@ -111,7 +111,8 @@ describe('who sets it', () => {
     }
     await payload.update({ collection: 'creators', id, data: { shortName: 'LOC' } as never, ...as(curator) })
     expect((await stored(id)).shortName).toBe('LOC')
-    expect(CREATOR_CURATOR_FIELDS).toEqual(['shortName'])
+    expect(CREATOR_CURATOR_FIELDS).toEqual(['shortName', 'comingSoon'])
+    expect(CREATOR_CURATOR_ROW_FIELDS).toEqual({ shows: ['comingSoon'] })
   })
 
   it('a curator sends the whole record back with a new short name, as the admin does, and it saves', async () => {
