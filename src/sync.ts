@@ -1,7 +1,7 @@
 import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue, idOf } from './access.js'
-import { ownContext, syncContext, topicNames } from './collections.js'
+import { curationFor, ownContext, syncContext, topicNames } from './collections.js'
 import { deleteUnusedCovers, dropCovers, ownedCovers, storeShowCover } from './covers.js'
 import { ledger as makeLedger, type Ledger } from './ledger.js'
 import { FeedError, readFeed, type FeedEntry } from './rss.js'
@@ -10,7 +10,8 @@ import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtu
 import { robotsGate } from './robots.js'
 import { safeGet } from './safeFetch.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
-import { displayOf, showsOf, siteDisplayOf, type ShowRow } from './shows.js'
+import { displayOf, HELD_FOR_SHOWS, showsOf, siteDisplayOf, type ShowRow } from './shows.js'
+import { patternProblem, ruleForTitle, type TitleRule } from './titlePattern.js'
 import type { Classified, ResolvedOptions, SiteId, PlaylistsNotice } from './types.js'
 import { COST, dataApi, scrub, YouTubeError, type DataApi, type YtVideo } from './youtube.js'
 
@@ -27,6 +28,8 @@ export type SyncReport = {
   /** Why nothing ran: outside calls off, the creator asked not to be featured, another run holds the lock. */
   skipped?: 'disabled' | 'do-not-feature' | 'busy' | 'not-found'
   added: number
+  /** New videos a title rule showed this run. */
+  ruleShown?: number
   updated: number
   passed: number
   review: number
@@ -86,10 +89,9 @@ export const SHOWS_EVERY_MS = 24 * 3_600_000
 const CHANNEL_PLAYLIST_PAGES = 10
 /** Pages of one podcast's or show's playlist one sync reads (1 unit and 50 videos each). */
 export const SHOW_PAGES = 20
-/** Why a new video waits: a hidden podcast's or show's list wasn't read in full, so it might be one of its episodes. */
-export const HELD_FOR_SHOWS = 'Waiting for a full read of a hidden podcast’s or show’s playlist'
+export { HELD_FOR_SHOWS }
 type Creator = { id: string; name: string; bio?: string | null; avatar?: string | null; channels?: Channel[] | null; shows?: ShowRow[] | null; syncState?: SyncState | null; doNotFeature?: boolean | null; syncingSince?: string | null; [k: string]: unknown }
-type Stored = { id: string; youtubeId: string; locked?: boolean | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null }
+type Stored = { id: string; youtubeId: string; locked?: boolean | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null; ruleShown?: boolean | null }
 
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export const RETRY_WAITS_MS = [2000, 8000]
@@ -148,6 +150,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const site: SiteId | null = o.scope.field ? (idOf(creator[o.scope.field]) as SiteId | null) : null
   report.site = site
   const t = topicNames(o)
+  const titleRules = o.titleRules.enabled ? ((creator.titleRules ?? []) as TitleRule[]).filter((r) => r && r.enabled !== false && typeof r.pattern === 'string' && !patternProblem(r.pattern)) : []
   const channels: Channel[] = structuredClone(creator.channels ?? [])
   const notes: string[] = []
   let budget = opts.budget ?? 150
@@ -284,7 +287,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
             depth: 0,
             pagination: false,
             overrideAccess: true,
-            select: { youtubeId: true, locked: true, kind: true, hiddenReason: true, playlists: true, ruleKey: true, source: true, unavailable: true, unavailableSince: true, title: true, description: true, thumbnail: true, embeddable: true, madeForKids: true } as never,
+            select: { youtubeId: true, locked: true, kind: true, hiddenReason: true, playlists: true, ruleKey: true, source: true, unavailable: true, unavailableSince: true, title: true, description: true, thumbnail: true, embeddable: true, madeForKids: true, ruleShown: true } as never,
           })
         ).docs as unknown as Stored[]
       ).map((d) => [String(d.youtubeId), d]),
@@ -463,6 +466,18 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           source: 'api',
           passedRules,
           hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : o.suggestedKinds.includes(c!.kind) ? suggestedReason(c!.kind) : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
+        }
+        // 5b. Title rules: a new video that passed the rules but waits under a picked creator is shown when its title
+        // matches a rule that's on. A channel rule, the classifier or a person's choice is never overridden here.
+        if (!(passedRules && existing?.ruleShown === true)) {
+          const fresh = !existing || existing.source !== 'api'
+          const hit = passedRules && fresh && titleRules.length && curationFor(o, creator as never, ch.channelId) !== 'rules' ? ruleForTitle(v.title, titleRules) : null
+          data.ruleShown = Boolean(hit)
+          // The record of a pattern is the sync's to write only when the sync's own rule showed the video. A curator's
+          // show from a pattern keeps its record.
+          if (hit) data.shownByRule = { pattern: hit.pattern, rule: hit.id ?? null, at: nowDate.toISOString() }
+          else if (existing?.ruleShown === true) data.shownByRule = { pattern: null, rule: null, at: null }
+          if (hit) report.ruleShown = (report.ruleShown ?? 0) + 1
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))
         await write(existing, data)

@@ -124,6 +124,9 @@ export function showOfVideo(playlists: readonly unknown[] | null | undefined, cr
 /** A video a curator chose to show: it's public even when its podcast or show is hidden. */
 const CHOSEN: Where = { choice: { equals: 'show' } }
 
+/** Why a new video waits: a hidden podcast's or show's list wasn't read in full, so it might be one of its episodes. */
+export const HELD_FOR_SHOWS = 'Waiting for a full read of a hidden podcast’s or show’s playlist'
+
 /** Leaves out the episodes of hidden podcasts and shows, except a video a curator set to Always show. */
 export const hiddenShowsWhere = (hidden: string[]): Where[] => (hidden.length ? [{ or: [{ playlists: { not_in: hidden } }, CHOSEN] }] : [])
 

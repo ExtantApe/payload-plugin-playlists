@@ -103,7 +103,8 @@ export const publicCreatorWhere = (): Where[] => [{ listed: { equals: true } }, 
 
 /**
  * Videos the public may see: shown, not gone, from a listed creator who hasn't asked to be left out, and either a
- * curator's "Always show" or a creator whose videos show by the rules. A missing or unknown curation counts as
+ * curator's "Always show", a creator whose videos show by the rules, or a title rule the sync applied while title rules
+ * are on. A missing or unknown curation counts as
  * "picked", so it never passes on its own.
  */
 export function publicVideoWhere(o: ResolvedOptions): Where[] {
@@ -114,7 +115,8 @@ export function publicVideoWhere(o: ResolvedOptions): Where[] {
     { unavailable: { not_equals: true } },
     { 'creator.listed': { equals: true } },
     { 'creator.doNotFeature': { not_equals: true } },
-    { or: [{ choice: { equals: 'show' } }, byRules] },
+    // A title rule's show counts only while title rules are on; turning them off hides those videos again.
+    { or: [{ choice: { equals: 'show' } }, byRules, ...(o.titleRules?.enabled === false ? [] : [{ and: [{ ruleShown: { equals: true } }, { passedRules: { equals: true } }, { source: { equals: 'api' } }] }])] },
   ]
 }
 

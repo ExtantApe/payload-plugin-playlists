@@ -2,6 +2,30 @@
 
 Newest first.
 
+## 2026-11-29: same-moment saves, title rules on the creator's site, and title patterns with hidden shows
+
+- **Promises:** a person's REST write to a creator or video that meets another write committed at the same moment answers 409 with plain words and saves nothing; only the database's own write conflict counts, and other errors (signed out, a bad value) keep their answers; a suggested kind saved while another curator decides answers 409 already decided and the decision stands; a title rule save keeps to the creator and site it was made for, and an admin isn't tied to a site; a title pattern never shows an episode of a hidden podcast or show or a video held for one, in the preview or in show-matches.
+- **Added:** `test/sameMoment.test.ts` (4 tests, REST with a test-only hook that pauses one write inside its transaction) and 3 tests in `test/titleRules.test.ts` (now 35).
+- **Seen to fail:** without the error hook the paused write answered 500; without the atomic claim release the suggested kind got the same-moment message instead of already decided; each new title rule test failed without its change. Each was put back.
+- **Skipped, with why:** GraphQL and the Local API conflict forms, because Payload runs collection error hooks only for REST, and the README tells hosts what those callers get.
+- **Not tested:** the SQL adapters, a real admin, a live site, a show hidden by another person during the same request.
+
+## 2026-11-29: saving title rules as a curator, and the matches route
+
+- **Promises:** a curator who isn't an editor saves a title rule through the route, and still can't write `titleRules` another way (REST, the Local API, a context named like the save); a change made between the check and the write stays; saves at the same moment each get a 200 or a 409, never a 500, and every saved rule is kept; a pattern has at least 3 characters besides `*` and spaces; with title rules off the public doesn't see videos a rule showed; malformed IDs are a 400 or 404; a failed write on one video still answers with the others kept; the same curator's two requests at once never call their own claim another curator's; a sync that judges a video again keeps the pattern a person showed it with.
+- **Added** (`test/titleRules.test.ts`, 11 tests, now 32).
+- **Seen to fail:** removing the guard exception, building the rows from the earlier read, dropping the retry, ignoring the option in the read rule, dropping the ID check, the sync clearing the pattern, and letting one failure stop the answer each failed at least one of them, and were put back.
+- **Skipped, with why:** GraphQL, because the mark is a symbol key and no GraphQL argument can become one; hosts without transactions, because the harness runs a replica set.
+- **Not tested:** a real admin, a real curator, a host without MongoDB transactions.
+
+## 2026-11-29: title patterns and title rules
+
+- **Promises:** pattern limits and normalization; plain string search that stays fast; the preview's list and counts; a pattern never lifts a channel rule, a person's choice, a person's edit, a gone or a feed-only video; every chosen ID belongs to the creator; the check runs again at write time; another curator's claim holds; the stamp can't be forged; one rule per pattern, at most 50; `titleRules` read by the site's staff only and not filterable by the public; a person can't write `ruleShown` or `shownByRule`; the sync's step and what it never does; every route's refusals; the option off; a bad option refuses startup.
+- **Added** (`test/titleRules.test.ts`, 21 tests), and the route list in `test/units.test.ts`.
+- **Seen to fail:** skipping the write-time check, keeping a sent stamp on a stored row, and leaving `ruleShown` and `shownByRule` writable by a person each failed one test, and were put back.
+- **Skipped:** the category filter (section 6 isn't built); the rule log (its own change).
+- **Not tested:** a real admin, a real curator, the SQL adapters.
+
 ## 2026-11-29: the merged review queues, with suggested kinds and hidden shows
 
 - **Promises:** New and its count list only videos a signed-out visitor can read on that site, by the public read rule (creator listed and not marked not to feature, shown, not unavailable, not an episode of a hidden podcast or show), for a curator on each site and for an admin across sites; listing or unlisting a creator moves their videos in or out of New; a curator who saves a suggested kind leaves the video as the sync would (hidden, no choice, `Suggested: <kind>`, no claim), listed under Waiting for every curator of the site, and another curator's yes shows it; a choice already made, or sent in the same write, is kept; a rule's reason is kept; the holder's own claim is let go, and another holder's claim or decision still answers 409; a video moved from suggested to a shown or hidden kind and back never becomes public without a person's yes; a bulk update behaves the same as a single one; the component says a suggested-kind save is hidden and waiting, and never says a hidden New video is still shown.
@@ -87,6 +111,7 @@ Newest first.
 - **Skipped, with why:** the digest for suggested videos, because it counts with the same `waitingWhere` the queue test reads; `overrides` on the new options, because they add no field or access rule; `scripts/mutate.py` has no new entries.
 - **Changed:** the open tab's link is expected to carry `aria-current="page"` in the kind filter and both tabs tests. With `"true"` back, two tests failed; put back.
 - **Not tested:** the admin's review view with a suggested video, a browser, a screen reader, GraphQL, the SQL adapters.
+
 ## 2026-11-29: coming soon and empty creators
 
 - **Promises:** the creator list leaves out a creator with no video a visitor can see; a marked creator is listed while empty with the mark; public answers hide the mark once a video shows, with the stored value unchanged, and show it again if the video is hidden; hidden, gone, feed-only and waiting videos never count, and neither do an unlisted or asked-out creator's or another site's; the list is the same for every role; a creator's page answers when empty; a site's curators, editors and admins set the mark; a curator changes nothing else on a creator, and inside `shows` only the mark on rows already there; another site's staff, a member and a signed-out visitor are refused; an override can't open it; the public reads both marks on their own site only; `listing.hideEmpty` takes only `true` or `false`.

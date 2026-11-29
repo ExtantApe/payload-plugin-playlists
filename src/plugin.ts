@@ -95,6 +95,8 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
       if (!isFn(fn)) fail(`\`overrides.${k}\` must be a function (collection) => collection.`)
     }
   }
+  const tr = options.titleRules
+  if (tr !== undefined && (!tr || typeof tr !== 'object' || Array.isArray(tr) || (tr.enabled !== undefined && typeof tr.enabled !== 'boolean'))) fail('`titleRules` must be `{ enabled?: boolean }`, or left out.')
   const shows = options.shows
   if (shows !== undefined && (!shows || typeof shows !== 'object')) fail('`shows` must be an object, or left out.')
   for (const k of ['siteDisplay', 'get'] as const) if (shows?.[k] !== undefined && !isFn(shows[k])) fail(`\`shows.${k}\` must be a function, or left out.`)
@@ -141,6 +143,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     showsMedia,
     coverHosts: [...coverHosts],
     hideEmpty,
+    titleRules: { enabled: tr?.enabled !== false },
   }
 }
 
