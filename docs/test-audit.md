@@ -10,6 +10,7 @@ Newest first.
 - **Changed:** `test/pages.test.ts` expects `tabs` and `featured` with no options set. `test/transactions.test.ts` gives its made-up Payload a `count` and checks each tab count is made as the visitor, with access checked, on the request's transaction.
 - **Seen to fail:** ten one-line changes, each put back afterward: each branch of `tabWhere` removed, counts read with access off, the suggested reason not written, the queue without its suggested branch and without its kind check, each of the two startup refusals removed, the topic's first tab filtered like the grid's, and suggested kinds left out of the own-tab list.
 - **Skipped, with why:** the digest for suggested videos, because it counts with the same `waitingWhere` the queue test reads; `overrides` on the new options, because they add no field or access rule; `scripts/mutate.py` has no new entries.
+- **Changed:** the open tab's link is expected to carry `aria-current="page"` in the kind filter and both tabs tests. With `"true"` back, two tests failed; put back.
 - **Not tested:** the admin's review view with a suggested video, a browser, a screen reader, GraphQL, the SQL adapters.
 
 ## 2026-11-28: a test database that fails to start

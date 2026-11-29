@@ -272,7 +272,7 @@ export function VideosPage({ result, slots }: { result: Result<VideosData>; slot
               <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 1rem', display: 'flex', flexWrap: 'wrap', gap: '0 1rem' }}>
                 {[{ label: data.featured ? t.featured : t.allTypes, value: null as string | null }, ...tabsToShow(data)].map((k) => (
                   <li key={k.value ?? ''}>
-                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'true' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
+                    <a href={slots.kindHref!(k.value)} aria-current={k.value === data.kind ? 'page' : undefined} style={{ ...LINK_TARGET, fontWeight: k.value === data.kind ? 700 : 400 }}>
                       {k.label}
                     </a>
                   </li>

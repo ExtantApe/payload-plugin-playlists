@@ -70,7 +70,7 @@ describe('the video grid page', () => {
       ['Care', '/watch?kind=care'],
       ['Build', '/watch?kind=build'],
     ])
-    expect(links[1]!.getAttribute('aria-current')).toBe('true')
+    expect(links[1]!.getAttribute('aria-current')).toBe('page')
     expect(links[0]!.getAttribute('aria-current')).toBeNull()
     for (const l of links) expect(px(l, 'minHeight')).toBeGreaterThanOrEqual(44)
     const pages = screen.getByRole('navigation', { name: 'Pages' })
@@ -94,7 +94,7 @@ describe('the video grid page', () => {
     const { unmount } = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, tabs: own, featured: true, kind: null, topic: null }} slots={slots} />)
     const nav = within(screen.getByRole('navigation', { name: 'Type' }))
     expect(nav.getAllByRole('link').map((l) => l.textContent)).toEqual(['Featured', 'Care', 'Build', 'Vlog'])
-    expect(nav.getByRole('link', { name: 'Featured' }).getAttribute('aria-current')).toBe('true')
+    expect(nav.getByRole('link', { name: 'Featured' }).getAttribute('aria-current')).toBe('page')
     expect(nav.getByRole('link', { name: 'Featured' }).getAttribute('href')).toBe('/watch')
     expect(nav.getByRole('link', { name: 'Vlog' }).getAttribute('href')).toBe('/watch?kind=vlog')
     for (const l of nav.getAllByRole('link')) expect(px(l, 'minHeight')).toBeGreaterThanOrEqual(44)
@@ -103,7 +103,7 @@ describe('the video grid page', () => {
     const open = render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds, tabs: own, featured: true, kind: 'diary', topic: null }} slots={{ ...slots, text: { featured: 'Made-up picks' } }} />)
     const again = within(screen.getByRole('navigation', { name: 'Type' }))
     expect(again.getAllByRole('link').map((l) => l.textContent)).toEqual(['Made-up picks', 'Care', 'Build', 'Diary', 'Vlog'])
-    expect(again.getByRole('link', { name: 'Diary' }).getAttribute('aria-current')).toBe('true')
+    expect(again.getByRole('link', { name: 'Diary' }).getAttribute('aria-current')).toBe('page')
     open.unmount()
     // Without Featured the first tab keeps its old words, and data from before the tabs still draws the kinds.
     const plain = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
