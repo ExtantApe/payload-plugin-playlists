@@ -10,6 +10,8 @@
  */
 
 export const MAX_PATTERN_LENGTH = 100
+/** At least this many characters besides `*` and spaces, so a rule picks out a kind of video and not most of them. */
+export const MIN_PATTERN_TEXT = 3
 /** More `*` than this adds nothing a curator needs, and keeps patterns readable. */
 export const MAX_WILDCARDS = 5
 /** Anything longer is refused before it's normalized. */
@@ -35,7 +37,9 @@ export function patternProblem(pattern: unknown): string | null {
   if (pattern.length > MAX_RAW_LENGTH) return `Keep the pattern under ${MAX_PATTERN_LENGTH} characters.`
   const clean = cleanPattern(pattern)
   if (clean.length > MAX_PATTERN_LENGTH) return `Keep the pattern under ${MAX_PATTERN_LENGTH} characters.`
-  if (!clean.replace(/[*\s]/g, '')) return 'Type some text as well as *. A * on its own would match every video.'
+  const text = clean.replace(/[*\s]/g, '')
+  if (!text) return 'Type some text as well as *. A * on its own would match every video.'
+  if ([...text].length < MIN_PATTERN_TEXT) return `Type at least ${MIN_PATTERN_TEXT} characters of the title, not counting * and spaces.`
   if ((clean.match(/\*/g) ?? []).length > MAX_WILDCARDS) return `Use at most ${MAX_WILDCARDS} * in one pattern.`
   return null
 }

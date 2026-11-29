@@ -353,7 +353,10 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           const fresh = !existing || existing.source !== 'api'
           const hit = passedRules && fresh && titleRules.length && curationFor(o, creator as never, ch.channelId) !== 'rules' ? ruleForTitle(v.title, titleRules) : null
           data.ruleShown = Boolean(hit)
-          data.shownByRule = hit ? { pattern: hit.pattern, rule: hit.id ?? null, at: nowDate.toISOString() } : { pattern: null, rule: null, at: null }
+          // The record of a pattern is the sync's to write only when the sync's own rule showed the video. A curator's
+          // show from a pattern keeps its record.
+          if (hit) data.shownByRule = { pattern: hit.pattern, rule: hit.id ?? null, at: nowDate.toISOString() }
+          else if (existing?.ruleShown === true) data.shownByRule = { pattern: null, rule: null, at: null }
           if (hit) report.ruleShown = (report.ruleShown ?? 0) + 1
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))

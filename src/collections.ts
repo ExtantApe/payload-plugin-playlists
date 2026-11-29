@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
+import { APIError, Forbidden, isolateObjectProperty, slugField, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
 import { createAccess, curateAccess, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, readVideos, sitesFor, staffField, type InternalPaths } from './access.js'
@@ -150,6 +150,8 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
       const allowed = new Set(curatorMay(o))
       for (const [k, v] of Object.entries(data)) {
         if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
+        // The plugin's own title rule save, built from the stored rows by `titleRuleSave`, and only that write.
+        if (k === 'titleRules' && savingTitleRule(context)) continue
         const inRows = rowFields[k]
         if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
         throw new Forbidden(req.t)
@@ -214,6 +216,38 @@ const videoSyncState =
 
 /** At most this many title rules on one creator. */
 export const MAX_TITLE_RULES = 50
+
+/**
+ * Set only by `saveTitleRule`, on a write it makes itself after checking the person. The key is a symbol, so nothing
+ * that arrives as JSON (a REST body, a GraphQL argument, a query string) can carry it.
+ */
+export const TITLE_RULE_SAVE: unique symbol = Symbol('playlistsTitleRuleSave')
+export type TitleRuleSave = { pattern: string; added?: boolean }
+const savingTitleRule = (context: unknown): TitleRuleSave | null => {
+  const v = context && typeof context === 'object' ? (context as Record<symbol, unknown>)[TITLE_RULE_SAVE] : undefined
+  return v && typeof v === 'object' && typeof (v as TitleRuleSave).pattern === 'string' ? (v as TitleRuleSave) : null
+}
+
+/**
+ * The title rule save: the creator's rules are taken from the record as stored inside this write's transaction, and the
+ * pattern is added, or the same pattern turned back on. A change someone
+ * made a moment earlier, such as an editor turning a rule off, is kept. When another write to the creator commits
+ * while this one runs, the database refuses one of them and `saveTitleRule` tries again from the top.
+ */
+const titleRuleSave: CollectionBeforeChangeHook = ({ data, originalDoc, operation, context }) => {
+  const save = savingTitleRule(context)
+  if (!save) return data
+  if (operation !== 'update' || !originalDoc) throw new Error('Playlists: a title rule is saved on a stored creator.')
+  const rows = ((originalDoc.titleRules ?? []) as Record<string, unknown>[]).map((r) => ({ ...r }))
+  const key = patternKey(save.pattern)
+  const same = rows.find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
+  save.added = !same
+  if (same) same.enabled = true
+  else if (rows.length >= MAX_TITLE_RULES) throw new APIError(`A creator can have at most ${MAX_TITLE_RULES} title rules. Turn one off or remove one first.`, 400, undefined, true)
+  else rows.push({ pattern: save.pattern, enabled: true })
+  data.titleRules = rows
+  return data
+}
 
 /**
  * Title rules carry who added them and when, from the request: a row that was already stored keeps its stored values,
@@ -598,7 +632,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     endpoints: [syncNowEndpoint, titleMatchesEndpoint, showMatchesEndpoint, titleRulesEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
+      beforeChange: [titleRuleSave, siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],

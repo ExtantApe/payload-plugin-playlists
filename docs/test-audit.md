@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-29: saving title rules as a curator, and the matches route
+
+- **Promises:** a curator who isn't an editor saves a title rule through the route, and still can't write `titleRules` another way (REST, the Local API, a context named like the save); a change made between the check and the write stays; saves at the same moment each get a 200 or a 409, never a 500, and every saved rule is kept; a pattern has at least 3 characters besides `*` and spaces; with title rules off the public doesn't see videos a rule showed; malformed IDs are a 400 or 404; a failed write on one video still answers with the others kept; the same curator's two requests at once never call their own claim another curator's; a sync that judges a video again keeps the pattern a person showed it with.
+- **Added** (`test/titleRules.test.ts`, 11 tests, now 32).
+- **Seen to fail:** removing the guard exception, building the rows from the earlier read, dropping the retry, ignoring the option in the read rule, dropping the ID check, the sync clearing the pattern, and letting one failure stop the answer each failed at least one of them, and were put back.
+- **Skipped, with why:** GraphQL, because the mark is a symbol key and no GraphQL argument can become one; hosts without transactions, because the harness runs a replica set.
+- **Not tested:** a real admin, a real curator, a host without MongoDB transactions.
+
 ## 2026-11-29: title patterns and title rules
 
 - **Promises:** pattern limits and normalization; plain string search that stays fast; the preview's list and counts; a pattern never lifts a channel rule, a person's choice, a person's edit, a gone or a feed-only video; every chosen ID belongs to the creator; the check runs again at write time; another curator's claim holds; the stamp can't be forged; one rule per pattern, at most 50; `titleRules` read by the site's staff only and not filterable by the public; a person can't write `ruleShown` or `shownByRule`; the sync's step and what it never does; every route's refusals; the option off; a bad option refuses startup.

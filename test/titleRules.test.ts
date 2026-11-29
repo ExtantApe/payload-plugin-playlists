@@ -1,7 +1,8 @@
 import type { Payload, PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { checkOptions, cleanPattern, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
+import { TITLE_RULE_SAVE } from '../src/collections.js'
+import { checkOptions, cleanPattern, isWriteConflict, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
 import { fakeYoutube } from './fakeYoutube.js'
 import { as, channelId, person, scope, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
@@ -69,8 +70,13 @@ describe('patterns', () => {
     expect(performance.now() - start).toBeLessThan(1000)
   })
 
+  it('need at least 3 characters besides * and spaces', () => {
+    for (const bad of ['a', 'ab', 'a*b', ' a * b ', '* x *', 'é*']) expect(patternProblem(bad)).toMatch(/at least 3 characters/)
+    for (const good of ['abc', 'a*b*c', 'Ep.', 'Ep. *', 'ＡＢＣ']) expect(patternProblem(good)).toBeNull()
+  })
+
   it('a rule that is off or can’t be used is skipped; the first match wins', () => {
-    const rules = [{ id: '1', pattern: 'live', enabled: false }, { id: '2', pattern: '*' }, { id: '3', pattern: 'Live*night' }, { id: '4', pattern: 'night' }]
+    const rules = [{ id: '1', pattern: 'live', enabled: false }, { id: '2', pattern: '*' }, { id: '0', pattern: 'Li' }, { id: '3', pattern: 'Live*night' }, { id: '4', pattern: 'night' }]
     expect(ruleForTitle('Live Q&A night', rules)?.id).toBe('3')
     expect(ruleForTitle('Something else', rules)).toBeNull()
   })
@@ -209,6 +215,53 @@ describe('showing matches', () => {
     expect((await get(id)).shownByRule.rule).toBe(rule.id)
   })
 
+  it('answers 400 for IDs that can’t be a video’s, and 404 for a creator ID that can’t be one, with nothing written', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A well formed')
+    for (const ids of [['not-an-id'], [id, 'zzzzzzzzzzzzzzzzzzzzzzzz'], ['{"$gt":""}']]) {
+      const r = await post(`/creators/${c}/show-matches`, { pattern: 'live', ids }, curator)
+      expect(r.status).toBe(400)
+    }
+    expect((await get(id)).choice ?? null).toBeNull()
+    for (const route of ['title-matches', 'show-matches', 'title-rules']) expect((await post(`/creators/not-an-id/${route}`, { pattern: 'live', ids: [id] }, curator)).status).toBe(404)
+  })
+
+  it('a write that fails on one video still answers, with the videos already shown kept and the failed one listed', async () => {
+    const c = await creator()
+    const ok = await video(c, 'Live Q&A saved first')
+    const failing = await video(c, 'Live Q&A fails')
+    const realUpdate = payload.update.bind(payload)
+    const spy = (args: Parameters<Payload['update']>[0]) => {
+      if ((args as { id?: unknown }).id === failing) return Promise.reject(new Error('made-up database failure'))
+      return realUpdate(args as never)
+    }
+    ;(payload as { update: unknown }).update = spy
+    const logged = payload.logger.error
+    payload.logger.error = (() => undefined) as never
+    try {
+      const r = await post(`/creators/${c}/show-matches`, { pattern: 'live q&a', ids: [ok, failing] }, curator)
+      expect(r.status).toBe(200)
+      expect(r.body.shown).toBe(1)
+      expect(r.body.refused).toEqual([{ id: failing, reason: 'It couldn’t be saved. Try again.' }])
+    } finally {
+      ;(payload as { update: unknown }).update = realUpdate
+      payload.logger.error = logged
+    }
+    expect((await get(ok)).choice).toBe('show')
+    expect((await get(failing)).choice ?? null).toBeNull()
+  })
+
+  it('one curator sending the same show twice at once: each video is shown once, and never reported as held by another curator', async () => {
+    const c = await creator()
+    const ids = [await video(c, 'Live Q&A twice one'), await video(c, 'Live Q&A twice two'), await video(c, 'Live Q&A twice three')]
+    const [a, b] = await Promise.all([post(`/creators/${c}/show-matches`, { pattern: 'live', ids }, curator), post(`/creators/${c}/show-matches`, { pattern: 'live', ids }, curator)])
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+    expect(a.body.shown + b.body.shown).toBe(3)
+    for (const x of [...a.body.refused, ...b.body.refused]) expect(x.reason).toBe('Already shown.')
+    for (const id of ids) expect((await get(id)).choice).toBe('show')
+  })
+
   it('refuses the same people the preview does', async () => {
     const c = await creator()
     const id = await video(c, 'Live Q&A refused')
@@ -277,6 +330,83 @@ describe('saving rules', () => {
     expect((await post(`/creators/${full}/title-rules`, { pattern: 'made-up 3' }, curator)).status).toBe(200)
   })
 
+  it('a curator who isn’t an editor saves a rule over REST, through the route only', async () => {
+    const c = await creator()
+    const r = await post(`/creators/${c}/title-rules`, { pattern: 'Workshop night' }, curator)
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ added: true, rule: { pattern: 'Workshop night', enabled: true } })
+    const rows = (await getCreator(c)).titleRules as Doc[]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.addedBy).toBe(curator.id)
+    // The route writes only the rules, whatever else the body carries.
+    const other = await post(`/creators/${c}/title-rules`, { pattern: 'Morning walk', name: 'Renamed', listed: false, titleRules: [] }, curator)
+    expect(other.status).toBe(200)
+    const after = await getCreator(c)
+    expect(after.name).not.toBe('Renamed')
+    expect(after.titleRules.map((x: Doc) => x.pattern)).toEqual(['Workshop night', 'Morning walk'])
+    expect(typeof TITLE_RULE_SAVE).toBe('symbol')
+  })
+
+  it('a curator still can’t write titleRules directly, over REST or the Local API, with or without a context named like the save', async () => {
+    const c = await creator()
+    await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live' })
+    const stored = (await getCreator(c)).titleRules as Doc[]
+    for (const body of [{ titleRules: [{ pattern: 'Other' }] }, { titleRules: [{ ...stored[0], enabled: false }] }, { titleRules: [] }]) {
+      expect((await h.rest(`/creators/${c}`, { method: 'PATCH', token: tokens[curator.id], body })).status).toBe(403)
+      await expect(payload.update({ collection: 'creators', id: c, data: body as never, ...as(curator, 'A'), context: { site: 'A', playlistsTitleRuleSave: { pattern: 'Other' }, [String(TITLE_RULE_SAVE)]: { pattern: 'Other' } } })).rejects.toThrow()
+    }
+    const q = await h.rest(`/creators/${c}?context[playlistsTitleRuleSave][pattern]=Other`, { method: 'PATCH', token: tokens[curator.id], body: { titleRules: [{ pattern: 'Other' }] } })
+    expect(q.status).toBe(403)
+    expect(((await getCreator(c)).titleRules as Doc[]).map((x) => [x.pattern, x.enabled])).toEqual([['Live', true]])
+  })
+
+  it('keeps a change an editor made after the person was checked: a rule turned off stays off', async () => {
+    const c = await creator()
+    await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Workshop' })
+    const realFind = payload.findByID.bind(payload)
+    let once = true
+    ;(payload as { findByID: unknown }).findByID = async (args: Parameters<Payload['findByID']>[0]) => {
+      const doc = await realFind(args as never)
+      if (once && args.collection === 'creators' && String(args.id) === c) {
+        once = false
+        // An editor turns the rule off between the route's check and its write.
+        const rows = ((await realFind({ collection: 'creators', id: c, depth: 0, overrideAccess: true })) as unknown as Doc).titleRules as Doc[]
+        await payload.update({ collection: 'creators', id: c, data: { titleRules: rows.map((r) => ({ ...r, enabled: false })) } as never, ...as(staff, 'A') })
+      }
+      return doc
+    }
+    try {
+      const r = await saveTitleRule(payload, { req: reqOf(curator2), creator: c, pattern: 'Live Q&A' })
+      expect(r.added).toBe(true)
+    } finally {
+      ;(payload as { findByID: unknown }).findByID = realFind
+    }
+    expect(once).toBe(false)
+    const rows = ((await getCreator(c)).titleRules as Doc[]).map((x) => [x.pattern, x.enabled])
+    expect(rows).toEqual([['Workshop', false], ['Live Q&A', true]])
+  })
+
+  it('several people saving rules at once: each gets a 200 or a clean 409, never a 500, and every saved rule is kept', async () => {
+    const c = await creator()
+    const people = [curator, curator2, staff, admin, curator, curator2]
+    const responses = await Promise.all(people.map((p, i) => post(`/creators/${c}/title-rules`, { pattern: `Made-up series ${i + 1}` }, p)))
+    for (const r of responses) expect([200, 409]).toContain(r.status)
+    const saved = responses.filter((r) => r.status === 200).map((r) => r.body.rule.pattern)
+    expect(saved.length).toBeGreaterThan(0)
+    const stored = ((await getCreator(c)).titleRules as Doc[]).map((x) => x.pattern)
+    for (const pattern of saved) expect(stored).toContain(pattern)
+    expect(new Set(stored).size).toBe(stored.length)
+    for (const r of responses.filter((x) => x.status === 409)) expect(r.body.errors[0].message).toMatch(/same moment/)
+  })
+
+  it('tells a write conflict from other errors', () => {
+    expect(isWriteConflict({ code: 112 })).toBe(true)
+    expect(isWriteConflict({ errorLabelSet: new Set(['TransientTransactionError']) })).toBe(true)
+    expect(isWriteConflict(new Error('WriteConflict error: this operation conflicted'))).toBe(true)
+    expect(isWriteConflict(new Error('made-up failure'))).toBe(false)
+    expect(isWriteConflict(null)).toBe(false)
+  })
+
   it('a curator can’t write rules directly, and only the site’s staff read them; the public can’t filter on them', async () => {
     const c = await creator()
     await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live' })
@@ -321,6 +451,30 @@ describe('the sync applies saved rules', () => {
     }
     const visible = (await payload.find({ collection: 'videos', ...as(null, 'A'), where: { creator: { equals: c } }, pagination: false })).docs.map((d) => (d as Doc).title)
     expect(visible).toEqual(['Live Q&A for everyone'])
+  })
+
+  it('with titleRules.enabled false, a video a title rule showed is hidden from the public, and shows again when they are back on', async () => {
+    const visible = async () => (await payload.find({ collection: 'videos', ...as(null, 'A'), where: { creator: { equals: c } }, pagination: false })).docs.map((d) => (d as Doc).title)
+    expect(await visible()).toContain('Live Q&A for everyone')
+    ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: false }
+    expect(await visible()).not.toContain('Live Q&A for everyone')
+    expect((await h.rest(`/videos?where[creator][equals]=${c}`, { site: 'A' })).body.docs.map((d: Doc) => d.title)).not.toContain('Live Q&A for everyone')
+    ;(payload.config.custom as { playlists: { titleRules: { enabled: boolean } } }).playlists.titleRules = { enabled: true }
+    expect(await visible()).toContain('Live Q&A for everyone')
+  })
+
+  it('a sync that judges a video again keeps the pattern a curator showed it with', async () => {
+    const vlog = await byYt(videoId('vlog'))
+    const r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'q&a vlog', ids: [String(vlog.id)] })
+    expect(r.shown).toBe(1)
+    // The site's own code unlocks it, and its rule key is out of date, so the next sync judges it again.
+    await payload.update({ collection: 'videos', id: String(vlog.id), data: { locked: false, ruleKey: 'made-up-old-key' } as never, overrideAccess: true })
+    const report = await syncCreator(payload, c, { full: true, recheck: true, now: new Date(Date.now() + 40 * 86_400_000) })
+    expect(report.updated).toBeGreaterThan(0)
+    const v = await byYt(videoId('vlog'))
+    expect(v.choice).toBe('show')
+    expect(v.shownByRule.pattern).toBe('q&a vlog')
+    expect(v.ruleShown ?? false).toBe(false)
   })
 
   it('a person can’t write ruleShown or shownByRule', async () => {
