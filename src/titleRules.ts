@@ -1,9 +1,10 @@
-import { APIError, Forbidden, isolateObjectProperty, isValidID, NotFound, type Payload, type PayloadRequest } from 'payload'
+import { APIError, commitTransaction, Forbidden, initTransaction, isolateObjectProperty, killTransaction, NotFound, type Payload, type PayloadRequest } from 'payload'
 
 import { curateSites, holds, idOf, isAdmin, siteOf } from './access.js'
 import { liftProblem, TITLE_MATCH, TITLE_RULE_SAVE, type TitleMatchContext, type TitleRuleSave } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
 import { hostReq } from './mark.js'
+import { logRuleUse, validRecordId } from './ruleLog.js'
 import { hiddenPlaylists } from './shows.js'
 import { optionsOf } from './sync.js'
 import { cleanPattern, patternKey, patternProblem, titleMatcher } from './titlePattern.js'
@@ -95,21 +96,26 @@ async function hiddenShowsOf(o: ResolvedOptions, creator: CreatorDoc, req: Paylo
 }
 
 /** Whether `id` has the form of a record ID for the collection, so a lookup with it can't fail on its form. */
-function validId(payload: Payload, slug: string, id: string): boolean {
-  const custom = (payload.collections?.[slug] as { customIDType?: 'number' | 'text' } | undefined)?.customIDType
-  const db = payload.db as { name?: string; defaultIDType?: 'number' | 'text' }
-  const type = custom ?? (db.name === 'mongoose' ? 'ObjectID' : (db.defaultIDType ?? 'text'))
-  if (type === 'number') return /^\d{1,15}$/.test(id)
-  return isValidID(id, type)
-}
+const validId = (payload: Payload, slug: string, id: string): boolean => validRecordId(payload, slug, id)
 
-/** Why a video another write decided at the same moment wasn't shown: the person's own other request, or someone else. */
+/** How long the reason check waits, at most, for the other write's transaction to finish: a few short tries. */
+const HELD_BY_TRIES = 8
+const HELD_BY_WAIT_MS = 25
+
+/**
+ * Why a video another write decided at the same moment wasn't shown: the person's own other request, or someone else.
+ * The other write may still be saving its show and its rule log line, so a video nobody holds yet is read again a few
+ * times, briefly, before the answer says it changed.
+ */
 async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: string | null): Promise<string> {
-  const v = (await payload.findByID({ collection: o.collections.videos, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as { claim?: string | null; choice?: string | null } | null
-  const owner = typeof v?.claim === 'string' && v.claim ? v.claim.split(':')[0] : null
-  if (owner && owner === me) return v?.choice === 'show' ? 'Already shown.' : 'You already decided on it.'
-  if (owner) return 'Another curator holds it.'
-  return 'It changed while saving. Try again.'
+  for (let i = 0; ; i++) {
+    const v = (await payload.findByID({ collection: o.collections.videos, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as { claim?: string | null; choice?: string | null } | null
+    const owner = typeof v?.claim === 'string' && v.claim ? v.claim.split(':')[0] : null
+    if (owner && owner === me) return v?.choice === 'show' ? 'Already shown.' : 'You already decided on it.'
+    if (owner) return 'Another curator holds it.'
+    if (i + 1 >= HELD_BY_TRIES) return 'It changed while saving. Try again.'
+    await new Promise((done) => setTimeout(done, HELD_BY_WAIT_MS))
+  }
 }
 
 /** POST /api/<creators>/:id/title-matches with `{ "pattern": "…" }`. */
@@ -167,19 +173,39 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
   const result: ShowMatchesResult = { pattern: clean, shown: 0, refused: [] }
   const me = idOf(req.user)
   for (const id of ids) {
+    // The show and its line in the rule log share one transaction of their own: both are saved, or neither is.
+    const w = ownWrite(req)
+    const mine = await initTransaction(w)
     try {
-      await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: ownWrite(req), context: { [TITLE_MATCH]: context }, depth: 0 })
-      result.shown++
+      await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: w, context: { [TITLE_MATCH]: context }, depth: 0 })
     } catch (error) {
+      if (mine) await killTransaction(w)
       if (error instanceof NotLiftable) {
         // The same person's other request may have shown it a moment ago.
-        const mine = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me)) === 'Already shown.'
-        result.refused.push({ id, reason: mine ? 'Already shown.' : error.message })
+        const again = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me)) === 'Already shown.'
+        result.refused.push({ id, reason: again ? 'Already shown.' : error.message })
       } else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me) })
       else {
         // Writes already made stay made, and the answer says which ones were not.
         payload.logger?.error?.({ err: error, msg: `Playlists: showing a title match failed for video ${id}` })
         result.refused.push({ id, reason: 'It couldn’t be saved. Try again.' })
+      }
+      continue
+    }
+    try {
+      await logRuleUse(payload, { video: id, creator: String(creator.id), pattern: clean, rule, by: 'curator', user: me, req: w })
+      if (mine) await commitTransaction(w)
+      result.shown++
+    } catch (error) {
+      if (mine) {
+        // Without its line the show is rolled back too, and listed as not saved.
+        await killTransaction(w)
+        payload.logger?.error?.({ err: error, msg: `Playlists: the rule log line for video ${id} couldn’t be written, so the video wasn’t shown` })
+        result.refused.push({ id, reason: 'It couldn’t be saved. Try again.' })
+      } else {
+        // A database without transactions saved the show on its own, so it stands without its line.
+        payload.logger?.error?.({ err: error, msg: `Playlists: video ${id} was shown, but its rule log line couldn’t be written` })
+        result.shown++
       }
     }
   }

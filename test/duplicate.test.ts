@@ -10,7 +10,7 @@ import { as, person, scope, startPayload, stopMongo, tokenOf, videoId, type Harn
 const { graphql } = createRequire(import.meta.url)('graphql') as typeof import('graphql')
 
 // Duplicating is off for every collection the plugin adds, for everyone, server code included. Made-up data.
-const SLUGS = ['creators', 'videos', 'playlists-usage'] as const
+const SLUGS = ['creators', 'videos', 'playlists-usage', 'playlists-rule-log'] as const
 type Slug = (typeof SLUGS)[number]
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const NO_COPY = 'Playlists records can’t be duplicated. Make a new one instead.'
@@ -22,7 +22,8 @@ async function seed(payload: Payload) {
   const creator = String((await payload.create({ collection: 'creators', data: { tenant: 'B', name: 'Made-up source', videosDefault: 'rules', syncNote: 'Made-up note', channels: [{ handle: '@made-up' }] } as never })).id)
   const video = String((await payload.create({ collection: 'videos', data: { tenant: 'B', creator, youtubeId: videoId('source'), title: 'Made-up video', source: 'api' } as never })).id)
   const usage = String((await payload.create({ collection: 'playlists-usage', data: { day: '2026-11-01', units: 3 } as never })).id)
-  return { creators: creator, videos: video, 'playlists-usage': usage } as Record<Slug, string>
+  const log = String((await payload.create({ collection: 'playlists-rule-log', data: { video, creator, pattern: 'Made-up', by: 'sync' } as never })).id)
+  return { creators: creator, videos: video, 'playlists-usage': usage, 'playlists-rule-log': log } as Record<Slug, string>
 }
 const counts = async (payload: Payload) => Promise.all(SLUGS.map(async (collection) => (await payload.count({ collection })).totalDocs))
 const refusalOf = (work: Promise<unknown>) =>
@@ -131,6 +132,7 @@ describe('duplicating is off', () => {
       creators: { tenant: 'A', name: 'Made-up direct', channels: [{ handle: '@direct', excludeKeywords: 'made-up', backfillToken: 'made-up' }], syncNote: 'made-up', doNotFeatureNote: 'made-up' },
       videos: { tenant: 'B', creator: ids.creators, youtubeId: videoId('direct'), title: 'Made-up direct', hiddenReason: 'made-up', claim: 'made-up', source: 'api', passedRules: true },
       'playlists-usage': { day: '2026-11-02', units: 1 },
+      'playlists-rule-log': { video: ids.videos, creator: ids.creators, pattern: 'Made-up direct', by: 'sync' },
     }
     for (const slug of SLUGS) {
       // The video is for site B, where the curator curates; the creator is for site A, which editorB doesn't edit.
@@ -210,6 +212,7 @@ describe('duplicating stays off when the site’s config turns it back on', () =
         creators: ['duplicateCreator', '{ name: "Made-up", slug: "made-up" }'],
         videos: ['duplicateVideo', `{ title: "Made-up", youtubeId: "${videoId('graphdup')}" }`],
         'playlists-usage': ['duplicatePlaylistsUsage', '{ day: "2026-11-03" }'],
+        'playlists-rule-log': ['duplicatePlaylistsRuleLog', `{ pattern: "Made-up", by: sync, video: "${ids.videos}", creator: "${ids.creators}" }`],
       }
       for (const slug of SLUGS)
         for (const id of [ids[slug], UNKNOWN, MALFORMED]) {
