@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { APIError, Forbidden, isolateObjectProperty, slugField, type Access, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
+import { APIError, Forbidden, isolateObjectProperty, NotFound, slugField, type Access, type CollectionAfterChangeHook, type CollectionAfterErrorHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
-import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, pathsOf, queryGuard, readCreators, readVideos, sitesFor, staffField, touchesInternal, type InternalPaths } from './access.js'
-import { AlreadyDecided, CrossSite, NotLiftable } from './errors.js'
+import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, sitesFor, staffField, staffFieldThrough, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
+import { AlreadyDecided, CrossSite, NotLiftable, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
 import { reviewEndpoint, showMatchesEndpoint, syncNowEndpoint, titleMatchesEndpoint, titleRulesEndpoint } from './endpoints.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 import { DAYS } from './schedule.js'
 import { SHORT_NAME_MAX } from './names.js'
-import { channelIdOf, computeShown, isVideoId, youtubeImage } from './rules.js'
+import { channelIdOf, computeShown, isVideoId, playlistIdOf, showCover, youtubeImage } from './rules.js'
+import { deleteUnusedCovers, dropCovers, ownedCovers } from './covers.js'
+import { displayOf, HELD_FOR_SHOWS, showsOf, siteDisplayOf, validateFeed, type ShowRow } from './shows.js'
+import { suggestedReason } from './tabs.js'
 import { cleanPattern, patternKey, patternProblem } from './titlePattern.js'
 import type { ResolvedOptions } from './types.js'
 
@@ -30,7 +33,7 @@ export function curatorFields(o: ResolvedOptions): string[] {
 
 /** The fields a curator may change on a creator of their site; everything else needs an editor. */
 export const CREATOR_CURATOR_FIELDS = ['shortName', 'comingSoon']
-/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved. */
+/** Inside a creator's list fields, what a curator may change on the rows already there. Rows can't be added, removed or moved; that takes an editor. */
 export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['comingSoon'] }
 
 /**
@@ -38,20 +41,35 @@ export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['c
  * Everything else on a creator or a video is public (listed in the README). `videosDefault` is public since 2026-11-11
  * (the site's team): the site's visibility rules read it and filter on it.
  */
-export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'titleRules']
+export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState', 'titleRules']
+/** Inside `shows`: the show's feed and where its stored cover came from. Everything else on a show is public. */
+export const INTERNAL_SHOW_FIELDS = ['feed', 'coverFrom']
 /** Inside `channels`: the rules and the sync's state. `handle`, `title`, `channelId` and `playlists` (the site's pages read the old "own filter" names there) are public. */
 export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'uploads', 'backfillToken', 'backfillDone', 'rssSeen', 'curation']
 export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim', 'ruleShown', 'shownByRule']
 export const INTERNAL_USAGE_FIELDS = ['units', 'bySite', 'digests']
 
+/**
+ * Lists whose rows aren't all public: a hidden podcast or show is read only by an admin and the creator's own site's
+ * curators and editors. Filtering, sorting or a distinct read on the list or on any field in its rows, fields added
+ * later included, follows the same rule as an internal field.
+ */
+export const STAFF_QUERY_LISTS = ['shows']
+/**
+ * The old own-filter name on a playlist rule: a hidden show's name can be there. It follows the same query rule as
+ * `shows`, and a read by the public gets it blank when its show is hidden. The rule's `playlist` stays public.
+ */
+export const STAFF_QUERY_ROW_FIELD = 'channels.playlists.showName'
+
 export function internalPaths(o: ResolvedOptions) {
   const t = topicNames(o)
-  const creators = [...INTERNAL_CREATOR_FIELDS, ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
+  const creators = [...INTERNAL_CREATOR_FIELDS, ...STAFF_QUERY_LISTS, STAFF_QUERY_ROW_FIELD, ...[...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])].map((f) => `channels.${f}`)]
   const videos = [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])]
   return {
     creators: { own: creators } as InternalPaths,
     videos: { own: videos, related: { creator: creators } } as InternalPaths,
     usage: { own: INTERNAL_USAGE_FIELDS } as InternalPaths,
+    ruleLog: { own: INTERNAL_RULE_LOG_FIELDS } as InternalPaths,
   }
 }
 
@@ -63,6 +81,17 @@ function guardFields(fields: Field[], names: string[], read: unknown, nested: Re
     if (x.name && names.includes(x.name)) return { ...x, access: { ...(x.access ?? {}), read } } as Field
     if (x.name && nested[x.name] && x.fields) return { ...x, fields: guardFields(x.fields, nested[x.name]!, read) } as Field
     if (!x.name && x.fields) return { ...x, fields: guardFields(x.fields, names, read, nested) } as Field
+    return f
+  })
+}
+
+/** Puts a read rule on the field at a dotted path of named fields, looking inside rows and collapsibles at each level. */
+function guardAt(fields: Field[], path: string[], read: unknown): Field[] {
+  const [head, ...rest] = path
+  return fields.map((f) => {
+    const x = f as Walkable
+    if (x.name === head) return (rest.length ? (x.fields ? { ...x, fields: guardAt(x.fields, rest, read) } : x) : { ...x, access: { ...(x.access ?? {}), read } }) as Field
+    if (!x.name && x.fields) return { ...x, fields: guardAt(x.fields, path, read) } as Field
     return f
   })
 }
@@ -91,6 +120,8 @@ export const topicNames = (o: ResolvedOptions) => ({
 const trimmed: FieldHook = ({ value }) => (typeof value === 'string' ? value.trim() || null : value)
 
 const imageOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : youtubeImage(String(value)))
+/** A show's cover link: YouTube's image hosts only, and never an episode's video thumbnail. */
+const coverOnly: FieldHook = ({ value }) => (value == null || value === '' ? value : showCover(String(value)))
 
 // ---------------------------------------------------------------- shared hooks
 
@@ -151,7 +182,7 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
       for (const [k, v] of Object.entries(data)) {
         if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
         // The plugin's own title rule save, built from the stored rows by `titleRuleSave`, and only that write.
-        if (k === 'titleRules' && savingTitleRule(context)) continue
+        if (k === 'titleRules' && savingTitleRule(context, originalDoc)) continue
         const inRows = rowFields[k]
         if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
         throw new Forbidden(req.t)
@@ -162,7 +193,12 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
 }
 
 /** On a creator, and on each of its channels: the sync's own state. */
-const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
+const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState']
+/** On each of a creator's shows: what only the sync writes, and what only the sync and the site's editors write. */
+const SYNC_SHOW_FIELDS = ['detected', 'coverFrom']
+const EDITOR_SHOW_FIELDS = ['coverUpload']
+/** How many removed shows a creator remembers, newest kept. */
+const REMOVED_SHOWS_MAX = 200
 const SYNC_CHANNEL_FIELDS = ['uploads', 'backfillToken', 'backfillDone', 'rssSeen']
 /** On a video: what the sync and the review write, and what the plugin works out. The topic names are added with topics. */
 const SYNC_VIDEO_FIELDS = ['claim', 'hiddenReason', 'ruleKey', 'passedRules', 'source', 'channelId', 'curation', 'embeddable', 'madeForKids', 'unavailable', 'unavailableSince', 'ruleShown', 'shownByRule']
@@ -222,10 +258,17 @@ export const MAX_TITLE_RULES = 50
  * that arrives as JSON (a REST body, a GraphQL argument, a query string) can carry it.
  */
 export const TITLE_RULE_SAVE: unique symbol = Symbol('playlistsTitleRuleSave')
-export type TitleRuleSave = { pattern: string; added?: boolean }
-const savingTitleRule = (context: unknown): TitleRuleSave | null => {
+/**
+ * What `saveTitleRule` checked: the pattern, the creator it's for, and either "admin" or the creator's site as it was
+ * when the person was checked. The marker applies only to a write on that creator.
+ */
+export type TitleRuleSave = { pattern: string; creator: string; admin: boolean; site: unknown; added?: boolean }
+const savingTitleRule = (context: unknown, originalDoc: Record<string, unknown> | undefined): TitleRuleSave | null => {
   const v = context && typeof context === 'object' ? (context as Record<symbol, unknown>)[TITLE_RULE_SAVE] : undefined
-  return v && typeof v === 'object' && typeof (v as TitleRuleSave).pattern === 'string' ? (v as TitleRuleSave) : null
+  if (!v || typeof v !== 'object') return null
+  const save = v as TitleRuleSave
+  if (typeof save.pattern !== 'string' || typeof save.creator !== 'string' || !save.creator) return null
+  return originalDoc && originalDoc.id !== undefined && originalDoc.id !== null && String(originalDoc.id) === save.creator ? save : null
 }
 
 /**
@@ -233,21 +276,26 @@ const savingTitleRule = (context: unknown): TitleRuleSave | null => {
  * pattern is added, or the same pattern turned back on. A change someone
  * made a moment earlier, such as an editor turning a rule off, is kept. When another write to the creator commits
  * while this one runs, the database refuses one of them and `saveTitleRule` tries again from the top.
+ * For anyone but an admin, the creator must still be on the site the person was checked against: a creator moved to
+ * another site since then answers the same 404 as a missing one, and nothing is saved.
  */
-const titleRuleSave: CollectionBeforeChangeHook = ({ data, originalDoc, operation, context }) => {
-  const save = savingTitleRule(context)
-  if (!save) return data
-  if (operation !== 'update' || !originalDoc) throw new Error('Playlists: a title rule is saved on a stored creator.')
-  const rows = ((originalDoc.titleRules ?? []) as Record<string, unknown>[]).map((r) => ({ ...r }))
-  const key = patternKey(save.pattern)
-  const same = rows.find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
-  save.added = !same
-  if (same) same.enabled = true
-  else if (rows.length >= MAX_TITLE_RULES) throw new APIError(`A creator can have at most ${MAX_TITLE_RULES} title rules. Turn one off or remove one first.`, 400, undefined, true)
-  else rows.push({ pattern: save.pattern, enabled: true })
-  data.titleRules = rows
-  return data
-}
+const titleRuleSave =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  ({ data, originalDoc, operation, context, req }) => {
+    if (operation !== 'update' || !originalDoc) return data
+    const save = savingTitleRule(context, originalDoc)
+    if (!save) return data
+    if (!save.admin && o.scope.field && idOf(originalDoc[o.scope.field]) !== idOf(save.site)) throw new NotFound(req.t)
+    const rows = ((originalDoc.titleRules ?? []) as Record<string, unknown>[]).map((r) => ({ ...r }))
+    const key = patternKey(save.pattern)
+    const same = rows.find((r) => typeof r.pattern === 'string' && patternKey(r.pattern) === key)
+    save.added = !same
+    if (same) same.enabled = true
+    else if (rows.length >= MAX_TITLE_RULES) throw new APIError(`A creator can have at most ${MAX_TITLE_RULES} title rules. Turn one off or remove one first.`, 400, undefined, true)
+    else rows.push({ pattern: save.pattern, enabled: true })
+    data.titleRules = rows
+    return data
+  }
 
 /**
  * Title rules carry who added them and when, from the request: a row that was already stored keeps its stored values,
@@ -284,20 +332,25 @@ const stampTitleRules: CollectionBeforeChangeHook = ({ data, originalDoc, req, c
 
 /** Set by `showMatches` only, on a request it makes itself: the creator, its site and the pattern a curator used. */
 export const TITLE_MATCH = 'playlistsTitleMatch'
-export type TitleMatchContext = { creator: string; site: unknown; pattern: string; rule: string | null; at: string; match: (title: string | null | undefined) => boolean }
+/** `hidden` is the playlists of the site's hidden podcasts and shows, read when the request started. */
+export type TitleMatchContext = { creator: string; site: unknown; pattern: string; rule: string | null; at: string; hidden: string[]; match: (title: string | null | undefined) => boolean }
 
 /**
  * Why a title pattern may not show this video, or null when it may. A pattern lifts only a hide that came from the
  * video's kind or from a picked creator's default: never a channel rule, a person's choice (Always show or Always
- * hide), a person's edit, a gone video or one only the feed has seen.
+ * hide), a person's edit, a gone video, one only the feed has seen, an episode of a hidden podcast or show, or a video
+ * waiting to find out whether it's one.
  */
-export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: Pick<TitleMatchContext, 'creator' | 'site' | 'match'>): string | null {
+export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: Pick<TitleMatchContext, 'creator' | 'site' | 'match' | 'hidden'>): string | null {
   if (idOf(v.creator) !== m.creator || (o.scope.field && idOf(v[o.scope.field]) !== idOf(m.site))) return 'Not a video of this creator.'
   if (v.unavailable === true) return 'Gone from YouTube.'
   if (v.choice === 'show' || v.choice === 'hide') return 'A person already decided on it.'
   if (v.locked === true) return 'A person changed it, so it’s theirs to show.'
   if (v.shown === true) return 'Already shown.'
   if (typeof v.hiddenReason === 'string' && v.hiddenReason.startsWith('Rule')) return 'A channel rule hides it.'
+  if (v.hiddenReason === HELD_FOR_SHOWS) return 'It may be an episode of a hidden podcast or show.'
+  if (!Array.isArray(m.hidden)) return 'Its podcasts and shows couldn’t be checked.'
+  if (Array.isArray(v.playlists) && v.playlists.some((p) => m.hidden.includes(String(p)))) return 'Its podcast or show is hidden.'
   if (v.source !== 'api') return 'Not checked by the channel rules yet.'
   if (!m.match(v.title as string | null)) return 'Its title no longer matches.'
   return null
@@ -317,6 +370,86 @@ const titleMatchGuard =
     const problem = liftProblem(o, originalDoc, m)
     if (problem) throw new NotLiftable(problem)
     data.shownByRule = { pattern: m.pattern, rule: m.rule, at: m.at }
+    return data
+  }
+
+type Row = Record<string, unknown>
+const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => Boolean(r) && typeof r === 'object') : [])
+
+/**
+ * A creator's podcasts and shows, on every write:
+ * - a pasted playlist link is stored as its ID;
+ * - a person's write never sets what the sync owns on a show (`detected`, `coverFrom`), and only an editor or an admin
+ *   sets the stored cover (`coverUpload`); anyone else's value is dropped and the row keeps what it had;
+ * - a row pointed at a different playlist starts over: it's no longer the sync's find, and its covers are cleared;
+ * - a show the sync found and a person removed is remembered, so the next sync doesn't add it again;
+ * - a logo or cover must be an image of the creator's own site.
+ */
+const showsState =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  async ({ data, originalDoc, req, context }) => {
+    if (!Array.isArray(data.shows)) return data
+    const rows = rowsOf(data.shows)
+    for (const row of rows) if (typeof row.playlist === 'string') row.playlist = playlistIdOf(row.playlist)
+    if (isSync(context)) return data
+    const stored = rowsOf(originalDoc?.shows)
+    const field = o.scope.field
+    const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
+    if (req.user) {
+      const editor = (await isAdmin(o, req)) || holds(o, await editSites(o, req), site)
+      for (const row of rows) {
+        const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
+        if (prev && prev.playlist !== row.playlist) {
+          for (const f of [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS, 'logo']) delete row[f]
+          continue
+        }
+        keepStored(row, prev, editor ? SYNC_SHOW_FIELDS : [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS])
+      }
+      const kept = new Set(rows.map((r) => r.playlist))
+      const removed = stored.filter((r) => r.detected === true && typeof r.playlist === 'string' && !kept.has(r.playlist)).map((r) => r.playlist as string)
+      if (removed.length) {
+        const state = (originalDoc?.syncState && typeof originalDoc.syncState === 'object' ? originalDoc.syncState : {}) as { removedShows?: unknown }
+        const before = Array.isArray(state.removedShows) ? state.removedShows.filter((p): p is string => typeof p === 'string') : []
+        data.syncState = { ...state, removedShows: [...new Set([...before, ...removed])].slice(-REMOVED_SHOWS_MAX) }
+      }
+    }
+    const media = o.showsMedia
+    if (!media) return data
+    for (const row of rows) {
+      const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
+      for (const f of ['logoUpload', 'coverUpload']) {
+        const id = idOf(row[f])
+        if (id === null || id === idOf(prev?.[f])) continue
+        const image = (await req.payload.findByID({ collection: media.collection as never, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as Row | null
+        const type = image?.mimeType
+        if (!image || typeof type !== 'string' || !type.startsWith('image/') || (field && media.siteField && idOf(image[media.siteField]) !== idOf(site))) throw new OtherSiteImage()
+      }
+    }
+    return data
+  }
+
+/**
+ * On a change that isn't the sync's: when a show is hidden, or its creator unlisted or asked not to be featured, the
+ * cover the sync stored for it comes off, and covers no row uses any more are deleted. A logo or cover a person
+ * uploaded stays.
+ */
+const coversOfHidden =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  async ({ data, originalDoc, operation, req, context }) => {
+    if (!o.showsMedia || isSync(context) || operation !== 'update') return data
+    const base = (data.syncState && typeof data.syncState === 'object' ? data.syncState : originalDoc?.syncState && typeof originalDoc.syncState === 'object' ? originalDoc.syncState : {}) as Row
+    const owned = ownedCovers(base)
+    if (!owned.size) return data
+    const pick = (k: string) => (k in data ? data[k] : originalDoc?.[k])
+    const unlisted = pick('listed') === false || pick('doNotFeature') === true
+    const siteDisplay = await siteDisplayOf(o, req)
+    const given = Array.isArray(data.shows)
+    const rows = (given ? rowsOf(data.shows) : structuredClone(rowsOf(originalDoc?.shows))) as ShowRow[]
+    const creator = { showsDisplay: pick('showsDisplay') as string | null }
+    if (dropCovers(rows, owned, (row) => unlisted || displayOf(row, creator, siteDisplay) === 'hide') && !given) data.shows = rows
+    const before = owned.size
+    await deleteUnusedCovers({ payload: req.payload, o, req, creatorId: (originalDoc?.id as string | number | undefined) ?? null }, rows, owned)
+    if (owned.size !== before) data.syncState = { ...base, coverMedia: [...owned] }
     return data
   }
 
@@ -488,6 +621,40 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     { name: 'backfillDone', type: 'checkbox', admin: { hidden: true } },
     { name: 'rssSeen', type: 'text', admin: { hidden: true } },
   ]
+  const media = o.showsMedia
+  // An image of the creator's own site. The same rule is checked again on every save (`showsState`).
+  const ownImages = ({ data }: { data?: Record<string, unknown> }): Where => {
+    const site = o.scope.field ? idOf(data?.[o.scope.field]) : null
+    return { and: [{ mimeType: { contains: 'image/' } }, ...(media?.siteField && site !== null ? [{ [media.siteField]: { equals: site } }] : [])] }
+  }
+  const showMediaFields: Field[] = media
+    ? [
+        {
+          name: 'logoUpload',
+          label: 'Your own logo',
+          type: 'upload',
+          relationTo: media.collection,
+          filterOptions: ownImages as never,
+          admin: { description: 'Optional. A square image works best. Shown in place of YouTube’s cover; the sync never changes it.' },
+        },
+        {
+          name: 'coverUpload',
+          label: 'Stored cover',
+          type: 'upload',
+          relationTo: media.collection,
+          filterOptions: ownImages as never,
+          admin: { readOnly: true, description: 'The show’s cover, saved here by the sync so it keeps working. Your own logo wins.' },
+        },
+        {
+          name: 'feed',
+          label: 'Show feed',
+          type: 'text',
+          validate: validateFeed,
+          admin: { description: 'Optional. The show’s RSS feed (https) or its Apple Podcasts page. At the next daily sync its artwork takes the place of YouTube’s cover. Your own logo still wins.' },
+        },
+        { name: 'coverFrom', type: 'text', admin: { hidden: true, readOnly: true } },
+      ]
+    : []
   return {
     slug: o.collections.creators,
     labels: { singular: 'Creator', plural: 'Creators' },
@@ -560,12 +727,12 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         name: 'shows',
         label: 'Podcasts and shows',
         type: 'array',
-        admin: { initCollapsed: true },
+        admin: { initCollapsed: true, description: 'Found by the sync when YouTube marks a playlist as a podcast, or added here: paste the playlist’s link or ID and save, and the next sync finds its episodes.' },
         fields: [
           {
             type: 'row',
             fields: [
-              { name: 'playlist', type: 'text', required: true, admin: { width: '40%' } },
+              { name: 'playlist', type: 'text', required: true, admin: { width: '40%', description: 'Playlist link or ID.' } },
               { name: 'name', type: 'text', maxLength: 60, admin: { width: '35%' } },
               { name: 'kind', type: 'select', defaultValue: 'podcast', options: [{ label: 'Podcast', value: 'podcast' }, { label: 'Show', value: 'show' }], admin: { width: '25%' } },
             ],
@@ -586,11 +753,12 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
                 ],
                 admin: { width: '50%' },
               },
-              { name: 'logo', type: 'text', hooks: { beforeChange: [imageOnly] }, admin: { width: '35%', readOnly: true } },
+              { name: 'logo', type: 'text', hooks: { beforeChange: [coverOnly] }, admin: { width: '35%', readOnly: true, description: 'The cover from YouTube, updated by the sync.' } },
               { name: 'detected', label: 'Found by the sync', type: 'checkbox', admin: { width: '15%', readOnly: true } },
             ],
           },
-          { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet. Stored and readable now; the pages use it once shows have their own entries.' } },
+          ...showMediaFields,
+          { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet: it’s listed and marked Coming soon. The mark drops by itself once a video shows.' } },
         ],
       },
       { name: 'channels', type: 'array', minRows: 1, fields: channelFields },
@@ -626,13 +794,15 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
       { name: 'lastFullSyncAt', type: 'date', admin: { hidden: true } },
       { name: 'syncingSince', type: 'date', admin: { hidden: true } },
       { name: 'syncNote', type: 'textarea', admin: { position: 'sidebar', readOnly: true } },
+      // The sync's own notes between runs: when it last looked for shows and covers, and the shows a person removed.
+      { name: 'syncState', type: 'json', admin: { hidden: true } },
       // The admin's Sync now button: a UI field, so it stores nothing.
       { name: 'syncNow', type: 'ui', admin: { position: 'sidebar', components: { Field: `${PACKAGE}/rsc#SyncNowField` } } },
     ],
     endpoints: [syncNowEndpoint, titleMatchesEndpoint, showMatchesEndpoint, titleRulesEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [titleRuleSave, siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, placeAlphabetically(o)],
+      beforeChange: [titleRuleSave(o), siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, showsState(o), coversOfHidden(o), placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -652,6 +822,37 @@ const personEdits: CollectionBeforeChangeHook = ({ data, originalDoc, req, conte
   } else if (data.shown !== undefined && data.shown !== (originalDoc?.shown ?? false)) data.choice = data.shown ? 'show' : 'hide'
   return data
 }
+
+/** True for a kind the sync only suggests (`suggestedKinds`). */
+const isSuggested = (o: ResolvedOptions, kind: unknown): kind is string => typeof kind === 'string' && o.suggestedKinds.includes(kind)
+
+/**
+ * A person who gives a video a kind the site doesn't show hides it, the same as the sync would: it no longer passes
+ * the rules and its reason says the kind (a channel rule's reason is kept).
+ *
+ * - A suggested kind (`suggestedKinds`) ends as the sync leaves one: the reason says it's suggested, no choice is
+ *   recorded, and the video waits, hidden, in the Waiting queue for any curator's yes (`claimGuard` lets go of the
+ *   claim). A choice a person already made, or sends in the same write, is kept.
+ * - Any other kind the site doesn't show is recorded as an "Always hide" choice, unless a person already chose. The
+ *   choice keeps the curator's intent on the record: the video is locked by the edit, so without it the video would
+ *   be hidden by nothing a person can see, and it stays in the Reviewed queue. A choice to always show still wins.
+ *
+ * A kind the site shows doesn't show a hidden video; showing it does.
+ */
+const kindHides =
+  (o: ResolvedOptions): CollectionBeforeChangeHook =>
+  ({ data, originalDoc, req, context }) => {
+    if (!req.user || isSync(context) || !('kind' in data)) return data
+    const kind = data.kind ?? null
+    if (kind === (originalDoc?.kind ?? null) || (typeof kind === 'string' && o.shownKinds.includes(kind))) return data
+    data.passedRules = false
+    const suggested = isSuggested(o, kind)
+    if (!String(originalDoc?.hiddenReason ?? '').startsWith('Rule')) data.hiddenReason = typeof kind === 'string' ? (suggested ? suggestedReason(kind) : `Type: ${kind}`) : 'Not classified yet'
+    if (suggested) return data
+    const choice = 'choice' in data ? (data.choice ?? null) : (originalDoc?.choice ?? null)
+    if (choice === null) data.choice = 'hide'
+    return data
+  }
 
 /** The video's curation follows its creator (and channel); a new video or a moved one is judged here, on every write. */
 const curationFromCreator =
@@ -707,23 +908,50 @@ async function sessionOf(req: { transactionID?: unknown; payload: { db: unknown 
 
 /**
  * A curator's choice holds: a curator who isn't the one who decided can't change it. A person's first decision on a
- * video takes the claim with one atomic update, so two curators at once can't both decide; the second gets a 409.
+ * video (a choice, or a new kind) takes the claim with one atomic update, so two curators at once can't both decide;
+ * the second gets a 409.
  * Admins and the site's editors can always change it. A person's write never sets the claim itself (`videoSyncState`).
+ *
+ * A suggested kind saved with no choice before or after isn't a decision: the video waits for any curator's yes, so
+ * the claim is let go. A claim another curator holds still refuses the write, unless it's from an admin or an editor.
  */
 const claimGuard =
   (o: ResolvedOptions): CollectionBeforeChangeHook =>
   async ({ data, originalDoc, operation, req, context }) => {
     if (operation !== 'update' || !req.user || isSync(context)) return data
-    const changing = 'choice' in data && (data.choice ?? null) !== (originalDoc?.choice ?? null)
-    if (!changing) return data
-    if (await isAdmin(o, req)) return data
-    if (holds(o, await editSites(o, req), o.scope.field ? originalDoc?.[o.scope.field] : null)) return data
+    // A choice or a kind: both are a person's decision about the video, so both take the claim.
+    const choiceChanging = 'choice' in data && (data.choice ?? null) !== (originalDoc?.choice ?? null)
+    const kindChanging = 'kind' in data && (data.kind ?? null) !== (originalDoc?.kind ?? null)
+    if (!choiceChanging && !kindChanging) return data
+    const choiceAfter = 'choice' in data ? (data.choice ?? null) : (originalDoc?.choice ?? null)
+    const waits = kindChanging && !choiceChanging && choiceAfter === null && isSuggested(o, data.kind)
     const me = idOf(req.user)
     const ownerOf = (claim: unknown) => (typeof claim === 'string' && claim ? claim.split(':')[0]! : null)
     const owner = ownerOf(originalDoc?.claim)
+    const staff = (await isAdmin(o, req)) || holds(o, await editSites(o, req), o.scope.field ? originalDoc?.[o.scope.field] : null)
+    const model = (req.payload.db as unknown as { collections: Record<string, { updateOne?: (f: object, u: object, opts?: object) => Promise<{ modifiedCount: number; matchedCount?: number }> }> }).collections[o.collections.videos]
+    if (waits) {
+      if (!staff && owner && owner !== me) throw new AlreadyDecided()
+      if (!model?.updateOne) throw new Error('Playlists: review claims need MongoDB.')
+      // Let go of the claim with one atomic update in the write's own transaction, on the claim as it was read: a
+      // curator who decided at the same moment wins, and this write answers 409.
+      const stored = originalDoc?.claim
+      const filter = staff ? { _id: originalDoc.id } : { _id: originalDoc.id, ...(typeof stored === 'string' && stored ? { claim: stored } : { $or: [{ claim: null }, { claim: { $exists: false } }] }) }
+      const session = await sessionOf(req)
+      let letGo: { modifiedCount: number; matchedCount?: number }
+      try {
+        letGo = await model.updateOne(filter, { $set: { claim: null } }, ...(session ? [{ session }] : []))
+      } catch (error) {
+        if (isDatabaseWriteConflict(error)) throw new AlreadyDecided()
+        throw error
+      }
+      if (letGo.matchedCount !== 1) throw new AlreadyDecided()
+      data.claim = null
+      return data
+    }
+    if (staff) return data
     if (owner && owner !== me) throw new AlreadyDecided()
     if (!owner) {
-      const model = (req.payload.db as unknown as { collections: Record<string, { updateOne?: (f: object, u: object, opts?: object) => Promise<{ modifiedCount: number }> }> }).collections[o.collections.videos]
       if (!model?.updateOne) throw new Error('Playlists: review claims need MongoDB.')
       const token = `${me}:${randomUUID()}`
       // In the write's own transaction, so the claim and the decision commit together. Two at once: one wins, and the
@@ -867,7 +1095,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, kindHides(o), claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],
@@ -885,8 +1113,11 @@ function readRuleLog(o: ResolvedOptions): Access {
   }
 }
 
-/** The fields of the rule log nobody but its readers may read, filter or sort on. */
-export const INTERNAL_RULE_LOG_FIELDS = ['by', 'user']
+/**
+ * Every field of the rule log, its timestamps included: none is public. Only an admin, and the curators and editors of
+ * the logged creator's site, read, filter or sort on them.
+ */
+export const INTERNAL_RULE_LOG_FIELDS = ['video', 'creator', 'pattern', 'rule', 'by', 'user', 'createdAt', 'updatedAt']
 
 /**
  * One line for each video a title pattern or a title rule showed: which video, which pattern or saved rule, and who
@@ -905,6 +1136,9 @@ function ruleLogBase(o: ResolvedOptions): CollectionConfig {
       { name: 'rule', type: 'text', admin: { description: 'The saved rule’s row ID, when a saved rule was used.' } },
       { name: 'by', type: 'select', required: true, options: [{ label: 'The sync', value: 'sync' }, { label: 'A person', value: 'curator' }] },
       { name: 'user', type: 'text', admin: { description: 'The ID of the person, when a person showed it.' } },
+      // Payload's own timestamps, named here so they carry the same read rule as the rest.
+      { name: 'updatedAt', type: 'date', index: true, admin: { disableBulkEdit: true, hidden: true }, label: ({ t }) => t('general:updatedAt') },
+      { name: 'createdAt', type: 'date', index: true, admin: { disableBulkEdit: true, hidden: true }, label: ({ t }) => t('general:createdAt') },
     ],
     timestamps: true,
   }
@@ -930,6 +1164,58 @@ function usageBase(o: ResolvedOptions): CollectionConfig {
 
 // ---------------------------------------------------------------- the public edges
 
+/** The old own-filter rows on a creator's playlist rules that carry a name. */
+const legacyRowsOf = (doc: Row): Row[] => rowsOf(doc.channels).flatMap((ch) => rowsOf(ch.playlists).filter((p) => typeof p.showName === 'string' && p.showName.trim() !== ''))
+
+/**
+ * A hidden podcast or show is left out of a creator read by anyone but an admin and the creator's own site's curators
+ * and editors, through REST, GraphQL and the Local API with access on. An old own-filter name on a playlist rule whose
+ * show is hidden is blanked the same way (the rule's playlist stays, as every playlist rule is public). Reads with
+ * access off (server code, the sync) see every row and every name.
+ */
+const hiddenShowsOff =
+  (o: ResolvedOptions): CollectionAfterReadHook =>
+  async ({ doc, req, overrideAccess }) => {
+    if (overrideAccess || !doc) return doc
+    const rows = rowsOf(doc.shows)
+    const legacy = legacyRowsOf(doc)
+    if (!rows.length && !legacy.length) return doc
+    if (await isAdmin(o, req)) return doc
+    if (req.user && holds(o, await curateSites(o, req), o.scope.field ? doc[o.scope.field] : null)) return doc
+    let showsDisplay = doc.showsDisplay as string | null | undefined
+    let full: Row | null = null
+    // A read that selected only part of a row, or left out the creator's setting or its shows, is judged on what's stored.
+    const partial =
+      showsDisplay === undefined || rows.some((r) => !('display' in r)) || (legacy.length > 0 && (!Array.isArray(doc.shows) || legacy.some((p) => typeof p.playlist !== 'string')))
+    if (partial) {
+      full = (await req.payload.findByID({ collection: o.collections.creators, id: doc.id, depth: 0, overrideAccess: true, disableErrors: true, select: { shows: true, showsDisplay: true, channels: true } as never, req })) as Row | null
+      showsDisplay = (full?.showsDisplay as string | null | undefined) ?? null
+    }
+    const stored = full ? new Map(rowsOf(full.shows).map((r) => [String(r.id), r])) : null
+    const site = await siteDisplayOf(o, req)
+    const creator = { showsDisplay }
+    const out: Row = { ...doc }
+    if (rows.length) out.shows = rows.filter((r) => displayOf((stored && r.id !== undefined ? stored.get(String(r.id)) : r) ?? { display: 'hide' }, creator, site) !== 'hide')
+    if (legacy.length) {
+      // Which playlists a visitor's reading of this creator hides, old own-filter entries included.
+      const hidden = new Set(
+        showsOf({ shows: (full ? full.shows : doc.shows) as ShowRow[], showsDisplay, channels: (full ? full.channels : doc.channels) as never }, site)
+          .filter((s) => s.display === 'hide')
+          .map((s) => s.playlist),
+      )
+      const storedPlaylist = new Map(full ? rowsOf(full.channels).flatMap((ch) => rowsOf(ch.playlists).map((p) => [String(p.id), p.playlist] as const)) : [])
+      const blank = (p: Row): boolean => {
+        const playlist = full && p.id !== undefined ? storedPlaylist.get(String(p.id)) : p.playlist
+        // A name whose playlist can't be told is blanked: it might be a hidden show's.
+        return typeof playlist !== 'string' || hidden.has(playlistIdOf(playlist))
+      }
+      out.channels = rowsOf(doc.channels).map((ch) =>
+        Array.isArray(ch.playlists) ? { ...ch, playlists: rowsOf(ch.playlists).map((p) => (typeof p.showName === 'string' && p.showName.trim() !== '' && blank(p) ? { ...p, showName: null } : p)) } : ch,
+      )
+    }
+    return out
+  }
+
 /** Editors see only their own sites' units; the day's total and the digests are for admins. */
 const ownSitesUsage =
   (o: ResolvedOptions): CollectionAfterReadHook =>
@@ -943,33 +1229,57 @@ const ownSitesUsage =
 function withGuards(c: CollectionConfig, read: unknown, own: string[], nested: Record<string, string[]>, guard: CollectionBeforeOperationHook): CollectionConfig {
   // Every collection gets its guards here, and none can be duplicated (see `noCopy`). `disableDuplicate` also hides the
   // admin's Duplicate button and turns off Payload's duplicate routes.
-  return { ...c, disableDuplicate: true, fields: guardFields(c.fields, own, read, nested), hooks: { ...c.hooks, beforeOperation: [noCopy, shapeGuard, guard, ...(c.hooks?.beforeOperation ?? [])], beforeChange: [...(c.hooks?.beforeChange ?? []), shapeGuardChange] } }
+  return { ...c, disableDuplicate: true, fields: guardFields(c.fields, own, read, nested), hooks: {
+      ...c.hooks,
+      // The query guard runs last, so it judges the query as the other hooks left it (kept so by `keepQueryGuardLast`).
+      beforeOperation: [noCopy, shapeGuard, ...(c.hooks?.beforeOperation ?? []), guard],
+      // The query guard's mark closes once the records are back, before any hook could start a query of its own.
+      beforeRead: [closeMarkOnRead, ...(c.hooks?.beforeRead ?? [])],
+      afterOperation: [closeMarkAfter, ...(c.hooks?.afterOperation ?? [])],
+      beforeChange: [...(c.hooks?.beforeChange ?? []), shapeGuardChange],
+      afterError: [sameMomentConflict, ...(c.hooks?.afterError ?? [])],
+    },
+  }
+}
+
+/** The answer to a person's REST write the database refused because another write to the same record committed first. */
+export const SAME_MOMENT_MESSAGE = 'Another change to this record was being saved at the same moment, so nothing was saved. Try again.'
+
+/** The database's own write conflict, and only that. */
+export function isDatabaseWriteConflict(error: unknown): boolean {
+  const e = error as { code?: unknown; codeName?: unknown; message?: unknown } | null
+  if (!e || typeof e !== 'object') return false
+  return e.code === 112 || e.codeName === 'WriteConflict' || /\bWriteConflict\b|Write conflict during plan execution/i.test(String(e.message ?? ''))
+}
+
+/**
+ * A person's REST write that met a database write conflict answers 409 with plain words, and nothing was saved. Any
+ * other error, and any error on a write without a person, is left as it is. GraphQL and Local API callers get the
+ * database's error unchanged.
+ */
+const sameMomentConflict: CollectionAfterErrorHook = ({ error, req }) => {
+  if (!req?.user || !isDatabaseWriteConflict(error)) return
+  return { status: 409, response: { errors: [{ message: SAME_MOMENT_MESSAGE }] } }
 }
 
 export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])] }, queryGuard(o, internalPaths(o).creators))
+  const c = withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
+  // The lists' own read rule also holds for a query from another collection through a relationship to creators.
+  const fields = guardAt(guardFields(c.fields, STAFF_QUERY_LISTS, rowsListField(o)), STAFF_QUERY_ROW_FIELD.split('.'), rowsListField(o))
+  return { ...c, fields, hooks: { ...c.hooks, afterRead: [...(c.hooks?.afterRead ?? []), hiddenShowsOff(o)] } }
 }
 
 export function videosCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos))
+  return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos, 'curate', { creator: o.collections.creators }))
 }
 
 export function ruleLogCollection(o: ResolvedOptions): CollectionConfig {
-  // The collection's read rule already keeps each reader to their own sites' lines, so these two fields are for any
-  // curator, editor or admin who can read a line at all, and never for anyone else, even with a site's override.
-  const staffOnly = async ({ req }: { req: PayloadRequest }) => (await isAdmin(o, req)) || (await curateSites(o, req)).length > 0
-  const guard: CollectionBeforeOperationHook = async ({ args, operation, req }) => {
-    if (!['read', 'count', 'readDistinct'].includes(operation)) return args
-    const a = args as { where?: Where; sort?: string | string[]; field?: string; overrideAccess?: boolean }
-    if (a.overrideAccess === true) return args
-    const sorts = (Array.isArray(a.sort) ? a.sort : typeof a.sort === 'string' ? a.sort.split(',') : []).map((x) => x.trim()).filter(Boolean)
-    const used = [...pathsOf(a.where), ...sorts, ...(typeof a.field === 'string' ? [a.field] : [])]
-    if (used.some((p) => touchesInternal(p, { own: INTERNAL_RULE_LOG_FIELDS })) && !(await staffOnly({ req }))) throw new Forbidden(req.t)
-    return args
-  }
-  return withGuards(ruleLogBase(o), staffOnly, INTERNAL_RULE_LOG_FIELDS, {}, guard)
+  // A line has no site field of its own: it is on its creator's site, for its fields and for the query guard alike.
+  const read = staffFieldThrough(o, o.collections.ruleLog, 'creator', o.collections.creators)
+  const guard = queryGuard(o, internalPaths(o).ruleLog, 'curate', { creator: o.collections.creators, video: o.collections.videos }, o.scope.field ? `creator.${o.scope.field}` : undefined)
+  return withGuards(ruleLogBase(o), read, INTERNAL_RULE_LOG_FIELDS, {}, guard)
 }
 
 export function usageCollection(o: ResolvedOptions): CollectionConfig {

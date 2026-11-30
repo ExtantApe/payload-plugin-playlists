@@ -12,17 +12,22 @@ afterEach(cleanup)
 
 const paths: PageSlots['paths'] = { videos: '/watch', creator: (s) => `/watch/c/${s}`, video: (id) => `/watch/v/${id}` }
 const slots: PageSlots = { paths, pageHref: (n) => `/watch?page=${n}`, kindHref: (k) => (k ? `/watch?kind=${k}` : '/watch') }
-const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], comingSoon: false }
-const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha' }, ...extra })
+const creator: CreatorCard = { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha', bio: 'Made-up bio', avatar: 'https://yt3.ggpht.com/made-up', website: 'https://example.test/alpha', channels: [{ handle: '@alpha', title: 'Alpha channel', channelId: 'UCxxxxxxxxxxxxxxxxxxxxxx' }], comingSoon: false, shows: [] }
+const video = (n: number, extra: Partial<VideoCard> = {}): VideoCard => ({ id: `v${n}`, youtubeId: `abcDEF1234${n}`, title: `Made-up video ${n}`, publishedAt: '2026-11-01T00:00:00.000Z', duration: 3725, thumbnail: `https://i.ytimg.com/vi/x${n}/hq.jpg`, kind: 'care', kindLabel: 'Care', embeddable: true, creator: { id: 'c1', name: 'Made-up Alpha', shortName: null, slug: 'made-up-alpha' }, show: null, ...extra })
 const kinds = [
   { label: 'Care', value: 'care' },
   { label: 'Build', value: 'build' },
+]
+const tabs = [
+  { kind: null, label: null, count: 50 },
+  { kind: 'care', label: 'Care', count: 30 },
+  { kind: 'build', label: 'Build', count: 20 },
 ]
 const px = (el: Element, prop: 'minHeight' | 'minWidth') => parseInt((el as HTMLElement).style[prop])
 
 describe('the video grid page', () => {
   it('one main, one h1, a list of cards that link to each video and creator, with dates and lengths in words', () => {
-    render(<VideosPage result={{ videos: [video(1), video(2, { kindLabel: 'Build', kind: 'build' })], page: 2, pages: 3, total: 50, kinds, kind: 'care', topic: null }} slots={slots} />)
+    render(<VideosPage result={{ videos: [video(1), video(2, { kindLabel: 'Build', kind: 'build' })], page: 2, pages: 3, total: 50, kinds, tabs, featured: false, kind: 'care', topic: null }} slots={slots} />)
     expect(screen.getAllByRole('main')).toHaveLength(1)
     expect(screen.getByRole('heading', { level: 1, name: 'Watch' })).toBeTruthy()
     const grid = document.querySelector('ul.wl-grid')!
@@ -57,7 +62,7 @@ describe('the video grid page', () => {
   })
 
   it('the kind filter and the page links are real links in named navs, with the current one marked in more than weight', () => {
-    render(<VideosPage result={{ videos: [video(1)], page: 2, pages: 3, total: 50, kinds, kind: 'care', topic: null }} slots={slots} />)
+    render(<VideosPage result={{ videos: [video(1)], page: 2, pages: 3, total: 50, kinds, tabs, featured: false, kind: 'care', topic: null }} slots={slots} />)
     const type = screen.getByRole('navigation', { name: 'Type' })
     const links = within(type).getAllByRole('link')
     expect(links.map((l) => [l.textContent, l.getAttribute('href')])).toEqual([
@@ -65,7 +70,7 @@ describe('the video grid page', () => {
       ['Care', '/watch?kind=care'],
       ['Build', '/watch?kind=build'],
     ])
-    expect(links[1]!.getAttribute('aria-current')).toBe('true')
+    expect(links[1]!.getAttribute('aria-current')).toBe('page')
     expect(links[0]!.getAttribute('aria-current')).toBeNull()
     for (const l of links) expect(px(l, 'minHeight')).toBeGreaterThanOrEqual(44)
     const pages = screen.getByRole('navigation', { name: 'Pages' })
@@ -76,12 +81,36 @@ describe('the video grid page', () => {
   })
 
   it('first and last pages leave out the link that goes nowhere; one page has no page links at all', () => {
-    const { unmount } = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, kind: null, topic: null }} slots={slots} />)
+    const { unmount } = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
     expect(screen.queryByRole('link', { name: 'Newer videos' })).toBeNull()
     expect(screen.getByRole('link', { name: 'Older videos' })).toBeTruthy()
     unmount()
-    render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, kind: null, topic: null }} slots={slots} />)
+    render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
     expect(screen.queryByRole('navigation', { name: 'Pages' })).toBeNull()
+  })
+
+  it('the tabs: Featured first when the site names its kinds, and a tab of its own only once it has a video or is the one open', () => {
+    const own = [...tabs, { kind: 'diary', label: 'Diary', count: 0 }, { kind: 'vlog', label: 'Vlog', count: 3 }]
+    const { unmount } = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, tabs: own, featured: true, kind: null, topic: null }} slots={slots} />)
+    const nav = within(screen.getByRole('navigation', { name: 'Type' }))
+    expect(nav.getAllByRole('link').map((l) => l.textContent)).toEqual(['Featured', 'Care', 'Build', 'Vlog'])
+    expect(nav.getByRole('link', { name: 'Featured' }).getAttribute('aria-current')).toBe('page')
+    expect(nav.getByRole('link', { name: 'Featured' }).getAttribute('href')).toBe('/watch')
+    expect(nav.getByRole('link', { name: 'Vlog' }).getAttribute('href')).toBe('/watch?kind=vlog')
+    for (const l of nav.getAllByRole('link')) expect(px(l, 'minHeight')).toBeGreaterThanOrEqual(44)
+    unmount()
+    // The empty tab is still drawn while it's the one open, so the visitor sees where they are.
+    const open = render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds, tabs: own, featured: true, kind: 'diary', topic: null }} slots={{ ...slots, text: { featured: 'Made-up picks' } }} />)
+    const again = within(screen.getByRole('navigation', { name: 'Type' }))
+    expect(again.getAllByRole('link').map((l) => l.textContent)).toEqual(['Made-up picks', 'Care', 'Build', 'Diary', 'Vlog'])
+    expect(again.getByRole('link', { name: 'Diary' }).getAttribute('aria-current')).toBe('page')
+    open.unmount()
+    // Without Featured the first tab keeps its old words, and data from before the tabs still draws the kinds.
+    const plain = render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
+    expect(within(screen.getByRole('navigation', { name: 'Type' })).getAllByRole('link').map((l) => l.textContent)).toEqual(['All types', 'Care', 'Build'])
+    plain.unmount()
+    render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 1, total: 1, kinds, kind: null, topic: null } as never} slots={slots} />)
+    expect(within(screen.getByRole('navigation', { name: 'Type' })).getAllByRole('link').map((l) => l.textContent)).toEqual(['All types', 'Care', 'Build'])
   })
 
   it('the site’s slots: its shell, its empty state and its topic filter', () => {
@@ -97,7 +126,7 @@ describe('the video grid page', () => {
       </p>
     )
     const TopicFilter = ({ topic, kind }: { topic: string | null; kind: string | null }) => <form aria-label="Topic" data-topic={topic ?? ''} data-kind={kind ?? ''} />
-    render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds, kind: 'care', topic: 't1' }} slots={{ ...slots, Shell, Empty, TopicFilter, text: { watch: 'Videos to watch', noVideos: 'Rien ici' } }} />)
+    render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds, tabs, featured: false, kind: 'care', topic: 't1' }} slots={{ ...slots, Shell, Empty, TopicFilter, text: { watch: 'Videos to watch', noVideos: 'Rien ici' } }} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Site: Videos to watch' })).toBeTruthy()
     expect(document.querySelector('[data-site-shell]')).toBeTruthy()
     const filter = screen.getByRole('form', { name: 'Topic' })
@@ -109,7 +138,7 @@ describe('the video grid page', () => {
   })
 
   it('the default empty state, and a refusal or failure shown as an alert in plain words', () => {
-    const { unmount } = render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds: [], kind: null, topic: null }} slots={{ paths }} />)
+    const { unmount } = render(<VideosPage result={{ videos: [], page: 1, pages: 1, total: 0, kinds: [], tabs: [], featured: false, kind: null, topic: null }} slots={{ paths }} />)
     expect(screen.getByRole('note').textContent).toContain('No videos yet')
     unmount()
     render(<VideosPage result={{ error: { code: 'generic', message: 'Something went wrong on our side. Please try again in a minute.' } }} slots={{ paths }} />)
@@ -149,7 +178,7 @@ describe('the creator list and a creator’s page', () => {
   })
 
   it('a Coming soon creator’s own page: the words, the empty state, and the site’s own wording when given', () => {
-    render(<CreatorPage result={{ creator: { ...creator, comingSoon: true }, videos: [], page: 1, pages: 1, total: 0 }} slots={{ ...slots, text: { comingSoon: 'Made-up soon words' } }} />)
+    render(<CreatorPage result={{ creator: { ...creator, comingSoon: true }, videos: [], page: 1, pages: 1, total: 0, show: null }} slots={{ ...slots, text: { comingSoon: 'Made-up soon words' } }} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
     expect(screen.getByText('Made-up soon words')).toBeTruthy()
     expect(screen.queryByText('Coming soon')).toBeNull()
@@ -162,7 +191,7 @@ describe('the creator list and a creator’s page', () => {
   })
 
   it('a creator’s page: their name as the h1, their videos under an h2 with h3 cards, and no link back to themselves on each card', () => {
-    render(<CreatorPage result={{ creator, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(1), video(2)], page: 1, pages: 2, total: 30 }} slots={slots} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Made-up Alpha' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 2, name: 'Videos' })).toBeTruthy()
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
@@ -202,7 +231,7 @@ describe('a creator’s short name', () => {
   })
 
   it('the bylines on the grid and on a video’s page do the same', () => {
-    const { unmount } = render(<VideosPage result={{ videos: [video(1, { creator: byShort })], page: 1, pages: 1, total: 1, kinds, kind: null, topic: null }} slots={slots} />)
+    const { unmount } = render(<VideosPage result={{ videos: [video(1, { creator: byShort })], page: 1, pages: 1, total: 1, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
     const by = screen.getByRole('link', { name: 'By Made-up Alpha' })
     expect(by.querySelector('[aria-hidden="true"]')!.textContent).toBe('MUA')
     expect(by.querySelector('[title]')!.getAttribute('title')).toBe('Made-up Alpha')
@@ -212,7 +241,7 @@ describe('a creator’s short name', () => {
   })
 
   it('a creator’s own page keeps the full name as its h1', () => {
-    render(<CreatorPage result={{ creator: short, videos: [], page: 1, pages: 1, total: 0 }} slots={slots} />)
+    render(<CreatorPage result={{ creator: short, videos: [], page: 1, pages: 1, total: 0, show: null }} slots={slots} />)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Made-up Alpha')
   })
 
@@ -257,9 +286,9 @@ describe('nothing is kept in the browser', () => {
   it('drawing and using every page touches no web storage and sets no cookie', () => {
     const set = vi.spyOn(Storage.prototype, 'setItem')
     const get = vi.spyOn(Storage.prototype, 'getItem')
-    render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, kind: null, topic: null }} slots={slots} />)
+    render(<VideosPage result={{ videos: [video(1)], page: 1, pages: 2, total: 30, kinds, tabs, featured: false, kind: null, topic: null }} slots={slots} />)
     render(<CreatorListPage result={{ creators: [creator] }} slots={slots} />)
-    render(<CreatorPage result={{ creator, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
+    render(<CreatorPage result={{ creator, show: null, videos: [video(2)], page: 1, pages: 1, total: 1 }} slots={slots} />)
     render(<VideoPage result={{ video: { ...video(3), description: '', topics: [] } }} slots={slots} />)
     fireEvent.click(screen.getByRole('button', { name: 'Play: Made-up video 3' }))
     expect(set).not.toHaveBeenCalled()

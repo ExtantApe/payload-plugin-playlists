@@ -1,8 +1,9 @@
-import type { Payload, PayloadRequest } from 'payload'
+import { commitTransaction, createLocalReq, initTransaction, killTransaction, type CollectionBeforeChangeHook, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { TITLE_RULE_SAVE } from '../src/collections.js'
-import { checkOptions, cleanPattern, isWriteConflict, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
+import { checkOptions, cleanPattern, isWriteConflict, logRuleUse, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
+import { HELD_FOR_SHOWS } from '../src/shows.js'
 import { fakeYoutube } from './fakeYoutube.js'
 import { as, channelId, person, scope, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
@@ -193,6 +194,25 @@ describe('showing matches', () => {
       expect(v.shownByRule?.pattern ?? null).toBeNull()
     }
     expect((await get(decided)).choice).toBe('hide')
+  })
+
+  it('never shows an episode of a hidden podcast or show, or a video waiting to find out whether it is one; the preview leaves them out', async () => {
+    const c = await creator({ shows: [{ playlist: 'PLmadeUpTitleHidden', name: 'Made-up hidden show', kind: 'show', display: 'hide' }, { playlist: 'PLmadeUpTitleOpen', name: 'Made-up open show', kind: 'podcast', display: 'own' }] })
+    const episode = await video(c, 'Live Q&A hidden episode', { playlists: ['PLmadeUpTitleHidden'], kind: 'vlog', passedRules: false, hiddenReason: 'Type: vlog' })
+    const held = await video(c, 'Live Q&A held', { passedRules: false, hiddenReason: HELD_FOR_SHOWS })
+    const open = await video(c, 'Live Q&A open episode', { playlists: ['PLmadeUpTitleOpen'], kind: 'vlog', passedRules: false, hiddenReason: 'Type: vlog' })
+    const p = await titleMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a' })
+    expect(p.matches.map((m) => m.id)).toEqual([open])
+    const r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a', ids: [episode, held, open] })
+    expect(r.shown).toBe(1)
+    expect(r.refused).toEqual([
+      { id: episode, reason: 'Its podcast or show is hidden.' },
+      { id: held, reason: 'It may be an episode of a hidden podcast or show.' },
+    ])
+    for (const id of [episode, held]) expect((await get(id)).choice ?? null).toBeNull()
+    expect((await get(open)).choice).toBe('show')
+    const pub = await payload.find({ collection: 'videos', ...as(null, 'A'), where: { id: { in: [episode, held, open] } } })
+    expect(pub.docs.map((d) => String(d.id))).toEqual([open])
   })
 
   it('a curator showing and another curator hiding the same video at once: exactly one decides', async () => {
@@ -386,6 +406,45 @@ describe('saving rules', () => {
     expect(rows).toEqual([['Workshop', false], ['Live Q&A', true]])
   })
 
+  it('a creator moved to another site after the person was checked answers 404, and no rule is saved', async () => {
+    const c = await creator()
+    const realFind = payload.findByID.bind(payload)
+    let once = true
+    ;(payload as { findByID: unknown }).findByID = async (args: Parameters<Payload['findByID']>[0]) => {
+      const doc = await realFind(args as never)
+      if (once && args.collection === 'creators' && String(args.id) === c) {
+        once = false
+        // An admin moves the creator to site B between the route's check and its write.
+        await payload.update({ collection: 'creators', id: c, data: { tenant: 'B' } as never, ...as(admin, 'A') })
+      }
+      return doc
+    }
+    let status: number | undefined
+    try {
+      await saveTitleRule(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A' })
+    } catch (error) {
+      status = (error as { status?: number }).status
+    } finally {
+      ;(payload as { findByID: unknown }).findByID = realFind
+    }
+    expect(once).toBe(false)
+    expect(status).toBe(404)
+    const stored = await getCreator(c)
+    expect(stored.tenant).toBe('B')
+    expect(stored.titleRules ?? []).toEqual([])
+    // An admin's save isn't tied to a site.
+    expect((await saveTitleRule(payload, { req: reqOf(admin), creator: c, pattern: 'Live Q&A' })).added).toBe(true)
+  })
+
+  it('the save applies only to the creator it was made for: a write on another creator with it is checked as usual', async () => {
+    const c1 = await creator()
+    const c2 = await creator()
+    const save = { pattern: 'Made-up series', creator: c1, admin: false, site: 'A' }
+    await expect(payload.update({ collection: 'creators', id: c2, data: { titleRules: [{ pattern: 'Other' }] } as never, ...as(curator, 'A'), context: { site: 'A', [TITLE_RULE_SAVE]: save } })).rejects.toMatchObject({ status: 403 })
+    expect((await getCreator(c2)).titleRules ?? []).toEqual([])
+    expect((await getCreator(c1)).titleRules ?? []).toEqual([])
+  })
+
   it('several people saving rules at once: each gets a 200 or a clean 409, never a 500, and every saved rule is kept', async () => {
     const c = await creator()
     const people = [curator, curator2, staff, admin, curator, curator2]
@@ -531,25 +590,223 @@ describe('the rule log', () => {
     expect((await linesOf(String(v.id)))[0]?.user ?? null).toBeNull()
   })
 
-  it('a log line that can’t be written leaves the show in place and in the answer', async () => {
-    const c = await creator()
-    const id = await video(c, 'Live Q&A log fails')
-    const realCreate = payload.create.bind(payload)
-    ;(payload as { create: unknown }).create = (args: Parameters<Payload['create']>[0]) => (args.collection === (LOG as never) ? Promise.reject(new Error('made-up log failure')) : realCreate(args as never))
+  /** Runs work while every new log line fails to save, as a host's own hook on the log might make it. */
+  async function whileLogFails<T>(work: () => Promise<T>): Promise<T> {
+    const hooks = (payload.collections[LOG as never] as unknown as { config: { hooks: { beforeChange: CollectionBeforeChangeHook[] } } }).config.hooks
+    const failing: CollectionBeforeChangeHook = () => {
+      throw new Error('made-up log failure')
+    }
+    hooks.beforeChange.push(failing)
+    try {
+      return await work()
+    } finally {
+      hooks.beforeChange = hooks.beforeChange.filter((x) => x !== failing)
+    }
+  }
+
+  /** Counts server errors logged while work runs. */
+  async function countingErrors<T>(work: () => Promise<T>): Promise<{ result: T; errors: number }> {
     const logged = payload.logger.error
     let errors = 0
     payload.logger.error = (() => void errors++) as never
     try {
-      const r = await post(`/creators/${c}/show-matches`, { pattern: 'live q&a', ids: [id] }, curator)
-      expect(r.status).toBe(200)
-      expect(r.body).toEqual({ pattern: 'live q&a', shown: 1, refused: [] })
+      return { result: await work(), errors }
     } finally {
-      ;(payload as { create: unknown }).create = realCreate
       payload.logger.error = logged
     }
+  }
+
+  const byKey = async (key: string) => ((await payload.find({ collection: 'videos', where: { youtubeId: { equals: videoId(key) } }, overrideAccess: true, depth: 0 })).docs[0] as unknown as Doc | undefined) ?? null
+
+  it('a show whose log line can’t be written isn’t saved, and the answer lists it as not saved', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A log fails')
+    const { result: r, errors } = await countingErrors(() => whileLogFails(() => post(`/creators/${c}/show-matches`, { pattern: 'live q&a', ids: [id] }, curator)))
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({ pattern: 'live q&a', shown: 0, refused: [{ id, reason: 'It couldn’t be saved. Try again.' }] })
     expect(errors).toBe(1)
-    expect((await get(id)).choice).toBe('show')
+    expect((await get(id)).choice ?? null).toBeNull()
+    expect((await get(id)).shownByRule?.pattern ?? null).toBeNull()
     expect(await linesOf(id)).toEqual([])
+  })
+
+  it('show-matches inside a caller’s transaction: a failed line leaves the caller’s transaction whole, and the shows stay with their lines when the caller rolls back', async () => {
+    const c = await creator()
+    const first = await video(c, 'Live Q&A in a transaction, one')
+    const second = await video(c, 'Live Q&A in a transaction, two')
+    const req = await createLocalReq({ user: admin as never }, payload)
+    await initTransaction(req)
+    const kept = String((await payload.create({ collection: 'videos', data: { tenant: 'A', creator: c, youtubeId: videoId(`tx${++n}`), title: 'Made-up video saved in the transaction', passedRules: true, source: 'api', kind: 'care' } as never, overrideAccess: true, depth: 0, req })).id)
+    const { result, errors } = await countingErrors(() => whileLogFails(() => showMatches(payload, { req, creator: c, pattern: 'live q&a', ids: [first] })))
+    expect(result).toEqual({ pattern: 'live q&a', shown: 0, refused: [{ id: first, reason: 'It couldn’t be saved. Try again.' }] })
+    expect(errors).toBe(1)
+    expect(await showMatches(payload, { req, creator: c, pattern: 'live q&a', ids: [second] })).toEqual({ pattern: 'live q&a', shown: 1, refused: [] })
+    await commitTransaction(req)
+    expect((await get(kept)).title).toBe('Made-up video saved in the transaction')
+    expect((await get(first)).choice ?? null).toBeNull()
+    expect(await linesOf(first)).toEqual([])
+    expect((await get(second)).choice).toBe('show')
+    expect(await linesOf(second)).toHaveLength(1)
+
+    const third = await video(c, 'Live Q&A in a transaction, three')
+    const outer = await createLocalReq({ user: admin as never }, payload)
+    await initTransaction(outer)
+    expect((await showMatches(payload, { req: outer, creator: c, pattern: 'live q&a', ids: [third] })).shown).toBe(1)
+    await killTransaction(outer)
+    // Each show is saved in its own transaction with its line, so the caller's rollback leaves both.
+    expect((await get(third)).choice).toBe('show')
+    expect(await linesOf(third)).toEqual([expect.objectContaining({ pattern: 'live q&a', by: 'curator' })])
+  })
+
+  it('the sync keeps no line for a show its caller’s transaction rolled back', async () => {
+    const CH = channelId('logroll')
+    yt.addChannel(CH, '@logroll')
+    const ruled = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up rollback creator', videosDefault: 'picked', channels: [{ handle: '@logroll', channelId: CH }], titleRules: [{ pattern: 'Ruled then rolled back' }] } as never })).id)
+    yt.upload(CH, { id: videoId('logroll1'), title: 'Ruled then rolled back, one', seconds: 900 })
+    const before = (await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs
+    const req = await createLocalReq({}, payload)
+    await initTransaction(req)
+    const report = await syncCreator(payload, ruled, { req })
+    expect(report.ruleShown).toBe(1)
+    await killTransaction(req)
+    expect(await byKey('logroll1')).toBeNull()
+    expect((await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs).toBe(before)
+  })
+
+  it('the sync saves a video a rule showed only with its line: a line that can’t be written stops the run, and the next run shows it with its line', async () => {
+    const CH = channelId('logstop')
+    yt.addChannel(CH, '@logstop')
+    const ruled = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up stopped creator', videosDefault: 'picked', channels: [{ handle: '@logstop', channelId: CH }], titleRules: [{ pattern: 'Ruled but stopped' }] } as never })).id)
+    yt.upload(CH, { id: videoId('logstop1'), title: 'Ruled but stopped, one', seconds: 900 })
+    const report = await whileLogFails(() => syncCreator(payload, ruled, {}))
+    expect(report.note).toContain('Sync stopped')
+    expect(report.note).not.toContain('couldn’t be written')
+    const stopped = await byKey('logstop1')
+    expect(stopped?.ruleShown ?? false).toBe(false)
+    if (stopped) expect(await linesOf(String(stopped.id))).toEqual([])
+    await syncCreator(payload, ruled, {})
+    const v = (await byKey('logstop1'))!
+    expect(v).toMatchObject({ ruleShown: true, shown: true })
+    expect(await linesOf(String(v.id))).toEqual([expect.objectContaining({ pattern: 'Ruled but stopped', by: 'sync' })])
+  })
+
+  /** Runs work while a made-up hook of the host's own runs on every video write. */
+  async function whileVideoHook<T>(hook: CollectionBeforeChangeHook, work: () => Promise<T>): Promise<T> {
+    const hooks = (payload.collections['videos' as never] as unknown as { config: { hooks: { beforeChange: CollectionBeforeChangeHook[] } } }).config.hooks
+    hooks.beforeChange.push(hook)
+    try {
+      return await work()
+    } finally {
+      hooks.beforeChange = hooks.beforeChange.filter((x) => x !== hook)
+    }
+  }
+
+  /** A creator with a title rule, two matching uploads, and a caller's transaction holding a write of its own. */
+  async function callerRun(key: string) {
+    const CH = channelId(key)
+    yt.addChannel(CH, `@${key}`)
+    const ruled = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: `Made-up ${key} creator`, videosDefault: 'picked', channels: [{ handle: `@${key}`, channelId: CH }], titleRules: [{ pattern: `Ruled ${key}` }] } as never })).id)
+    yt.upload(CH, { id: videoId(`${key}1`), title: `Ruled ${key}, one`, seconds: 900 })
+    yt.upload(CH, { id: videoId(`${key}2`), title: `Ruled ${key}, two`, seconds: 900 })
+    const req = await createLocalReq({}, payload)
+    await initTransaction(req)
+    const kept = String((await payload.create({ collection: 'videos', data: { tenant: 'A', creator: await creator(), youtubeId: videoId(`k${key}`), title: 'Made-up caller write', passedRules: true, source: 'api', kind: 'care' } as never, overrideAccess: true, depth: 0, req })).id)
+    const lines = (await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs
+    return { ruled, req, kept, lines }
+  }
+
+  /** After a sync that lost its caller's transaction: nothing of the caller's or the run's was kept, and the run wrote nothing more. */
+  async function nothingKept(run: Awaited<ReturnType<typeof callerRun>>, key: string) {
+    await commitTransaction(run.req).catch(() => undefined)
+    expect(await payload.findByID({ collection: 'videos', id: run.kept, overrideAccess: true, disableErrors: true })).toBeNull()
+    for (const k of [`${key}1`, `${key}2`]) expect(await byKey(k), k).toBeNull()
+    expect((await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs).toBe(run.lines)
+    const c = await getCreator(run.ruled)
+    expect(c.lastSyncedAt ?? null).toBeNull()
+    expect(c.syncNote ?? null).toBeNull()
+    expect(c.syncingSince ?? null).toBeNull()
+  }
+
+  it('the sync inside a caller’s transaction: a line that can’t be written throws, rolls the caller’s transaction back, and writes nothing more', async () => {
+    const run = await callerRun('logtx')
+    await expect(whileLogFails(() => syncCreator(payload, run.ruled, { req: run.req }))).rejects.toMatchObject({ name: 'SyncTransactionLost' })
+    await nothingKept(run, 'logtx')
+  })
+
+  it('the sync inside a caller’s transaction: a line refused after the video was written throws, and the video isn’t kept', async () => {
+    const run = await callerRun('logref')
+    // A host's own hook that leaves out the show the line would record, so the log refuses the line.
+    const strip: CollectionBeforeChangeHook = ({ data }) => (data && data.ruleShown === true ? { ...data, shownByRule: { pattern: 'made-up other pattern', rule: null } } : data)
+    await expect(whileVideoHook(strip, () => syncCreator(payload, run.ruled, { req: run.req }))).rejects.toMatchObject({ name: 'SyncTransactionLost' })
+    await nothingKept(run, 'logref')
+  })
+
+  it('the sync inside a caller’s transaction: any write that fails and takes the transaction with it throws, and the run writes nothing more', async () => {
+    const run = await callerRun('vidfail')
+    const fail: CollectionBeforeChangeHook = ({ data }) => {
+      if (data && String(data.title ?? '').startsWith('Ruled vidfail')) throw new Error('made-up host failure')
+      return data
+    }
+    await expect(whileVideoHook(fail, () => syncCreator(payload, run.ruled, { req: run.req }))).rejects.toMatchObject({ name: 'SyncTransactionLost' })
+    await nothingKept(run, 'vidfail')
+  })
+
+  it('the sync in a caller’s transaction that already wrote before the run: its last write meets the run’s lock, so it throws, writes nothing more and frees the creator', async () => {
+    const run = await callerRun('before')
+    await expect(syncCreator(payload, run.ruled, { req: run.req })).rejects.toMatchObject({ name: 'SyncTransactionLost' })
+    await nothingKept(run, 'before')
+  })
+
+  it('the sync in a caller’s transaction that stays open reports normally, and the caller’s commit keeps its writes and the run’s', async () => {
+    const key = 'noloss'
+    const CH = channelId(key)
+    yt.addChannel(CH, `@${key}`)
+    const ruled = String((await payload.create({ collection: 'creators', data: { tenant: 'A', name: `Made-up ${key} creator`, videosDefault: 'picked', channels: [{ handle: `@${key}`, channelId: CH }], titleRules: [{ pattern: `Ruled ${key}` }] } as never })).id)
+    yt.upload(CH, { id: videoId(`${key}1`), title: `Ruled ${key}, one`, seconds: 900 })
+    const lines = (await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs
+    const req = await createLocalReq({}, payload)
+    await initTransaction(req)
+    const report = await syncCreator(payload, ruled, { req })
+    const kept = String((await payload.create({ collection: 'videos', data: { tenant: 'A', creator: ruled, youtubeId: videoId(`k${key}`), title: 'Made-up caller write', passedRules: true, source: 'api', kind: 'care' } as never, overrideAccess: true, depth: 0, req })).id)
+    await commitTransaction(req)
+    expect(report.note ?? '').not.toMatch(/stopped/i)
+    expect(report.ruleShown).toBe(1)
+    expect((await byKey(`${key}1`))?.ruleShown).toBe(true)
+    expect((await payload.findByID({ collection: 'videos', id: kept, overrideAccess: true })).title).toBe('Made-up caller write')
+    expect((await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs).toBe(lines + 1)
+    expect((await getCreator(ruled)).lastSyncedAt).toBeTruthy()
+  })
+
+  it('logRuleUse refuses a video or creator that doesn’t exist, a video of another creator, and a show the video doesn’t record', async () => {
+    const c = await creator()
+    const other = await creator()
+    const id = await video(c, 'Live Q&A for the log check')
+    await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a', ids: [id] })
+    const before = (await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs
+    const missing = '0123456789abcdef01234567'
+    const base = { video: id, creator: c, pattern: 'live q&a', rule: null, by: 'curator' as const, user: curator.id }
+    for (const [label, use] of [
+      ['no such video', { ...base, video: missing }],
+      ['no such creator', { ...base, creator: missing }],
+      ['not an ID', { ...base, video: 'made-up' }],
+      ['another creator', { ...base, creator: other }],
+      ['another pattern', { ...base, pattern: 'something else' }],
+      ['a rule it wasn’t shown by', { ...base, rule: 'made-up-rule' }],
+    ] as const) await expect(logRuleUse(payload, use as never), label).rejects.toMatchObject({ status: 400 })
+    expect((await payload.count({ collection: LOG as never, overrideAccess: true })).totalDocs).toBe(before)
+    await logRuleUse(payload, base)
+    expect(await linesOf(id)).toHaveLength(2)
+  })
+
+  it('logRuleUse writes in its request’s transaction, so a caller’s rollback takes the line too', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A logged then rolled back')
+    await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'live q&a', ids: [id] })
+    const req = await createLocalReq({}, payload)
+    await initTransaction(req)
+    await logRuleUse(payload, { video: id, creator: c, pattern: 'live q&a', rule: null, by: 'curator', user: curator.id, req })
+    await killTransaction(req)
+    expect(await linesOf(id)).toHaveLength(1)
   })
 
   it('is read only by the logged creator’s site’s curators and editors, and admins; by and user never reach anyone else', async () => {

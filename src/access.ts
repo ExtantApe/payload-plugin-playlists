@@ -1,5 +1,10 @@
-import { Forbidden, type Access, type CollectionBeforeOperationHook, type FieldAccess, type PayloadRequest, type Where } from 'payload'
+import { Forbidden, isolateObjectProperty, type Access, type CollectionBeforeOperationHook, type FieldAccess, type Payload, type PayloadRequest, type Where } from 'payload'
 
+import { closeMarkAfter, closeMarkOnRead, closedForHost, hostReq, markOf, READS_MARK, scopedByGuard, userIdentity, withMark } from './mark.js'
+import { noCopy } from './noCopy.js'
+import { resolvePath, pathContext, segmentsOf } from './queryPaths.js'
+import { shapeGuard } from './shape.js'
+import { hiddenPlaylists, hiddenShowsWhere } from './shows.js'
 import type { ResolvedOptions, SiteId } from './types.js'
 
 /**
@@ -19,7 +24,7 @@ const isSite = (v: unknown): v is SiteId => (typeof v === 'string' && v.length >
 /** The sites a person holds a role on. Anything but an array of ids, or a throw, is none. */
 export async function sitesFor(o: ResolvedOptions, req: PayloadRequest, role: 'curate' | 'edit'): Promise<SiteId[]> {
   try {
-    const list = await o.scope.sitesFor(req, role)
+    const list = await o.scope.sitesFor(hostReq(req), role)
     return Array.isArray(list) ? list.filter(isSite) : []
   } catch {
     return []
@@ -30,34 +35,62 @@ export async function sitesFor(o: ResolvedOptions, req: PayloadRequest, role: 'c
 export async function siteOf(o: ResolvedOptions, req: PayloadRequest): Promise<SiteId | null> {
   if (typeof o.scope.ofRequest !== 'function') return null
   try {
-    const site = await o.scope.ofRequest(req)
+    const site = await o.scope.ofRequest(hostReq(req))
     return isSite(site) ? site : null
   } catch {
     return null
   }
 }
 
-/** One answer per request for each question: field access asks for every field of every record. */
-const memo = new WeakMap<object, Map<string, Promise<unknown>>>()
-function once<T>(req: PayloadRequest, key: string, fn: () => Promise<T>): Promise<T> {
-  if (!req || typeof req !== 'object') return fn()
-  let m = memo.get(req)
-  if (!m) memo.set(req, (m = new Map()))
-  if (!m.has(key)) m.set(key, fn())
-  return m.get(key) as Promise<T>
+type Answers = Map<string, Promise<unknown>>
+/** A request's answers: for each signed-in user object, and for signed out, kept apart. */
+type RequestAnswers = { people: WeakMap<object, Answers>; signedOut: Answers }
+const memo = new WeakMap<object, RequestAnswers>()
+
+/** A copy of the request whose user stays `user`, whatever is later set on the request itself. */
+function pinned(req: PayloadRequest, user: unknown): PayloadRequest {
+  const copy = isolateObjectProperty(req, 'user')
+  ;(copy as { user: unknown }).user = user
+  return copy
 }
 
-export const isAdmin = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'admin', () => exactlyTrue(() => o.scope.isAdmin(req)))
+/**
+ * One answer per request and person for each question: field access asks for every field of every record. An answer
+ * belongs to the request and the user it was worked out for, the user object and its collection and ID alike, so host
+ * code that hands the same request to another user, or signs it out, gets fresh answers. Signed out keeps answers of
+ * its own. A user that isn't an object is never remembered. `fn` is handed a copy of the request that keeps the user
+ * the answer is stored under, and must read the user (and hand a request to host code) only through it, so an answer is
+ * worked out wholly for that user even if the request's user changes while it runs.
+ */
+function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadRequest) => Promise<T>): Promise<T> {
+  if (!req || typeof req !== 'object') return fn(req)
+  const user = (req as { user?: unknown }).user
+  const own = pinned(req, user)
+  if (user !== null && user !== undefined && typeof user !== 'object') return fn(own)
+  let r = memo.get(req)
+  if (!r) memo.set(req, (r = { people: new WeakMap(), signedOut: new Map() }))
+  let m: Answers
+  let full = key
+  if (user) {
+    m = r.people.get(user) ?? new Map()
+    r.people.set(user, m)
+    full = `${userIdentity(user)}|${key}`
+  } else m = r.signedOut
+  if (!m.has(full)) m.set(full, fn(own))
+  return m.get(full) as Promise<T>
+}
+
+export const isAdmin = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'admin', (r) => exactlyTrue(() => o.scope.isAdmin(hostReq(r))))
 
 /** Editors may curate too. */
 export function curateSites(o: ResolvedOptions, req: PayloadRequest): Promise<SiteId[]> {
-  return once(req, 'curate', async () => {
-    const [c, e] = [await sitesFor(o, req, 'curate'), await sitesFor(o, req, 'edit')]
+  return once(req, 'curate', async (r) => {
+    const [c, e] = [await sitesFor(o, r, 'curate'), await sitesFor(o, r, 'edit')]
     return [...new Set([...c, ...e])]
   })
 }
 
-export const editSites = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'edit', () => sitesFor(o, req, 'edit'))
+export const editSites = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'edit', (r) => sitesFor(o, r, 'edit'))
 
 /** Where a person's sites are: a list of sites as a query, `true` without scope, false when they hold none. */
 function onSites(o: ResolvedOptions, sites: SiteId[]): Where | boolean {
@@ -122,10 +155,39 @@ export function readCreators(o: ResolvedOptions): Access {
   }
 }
 
+/**
+ * Every video the public may read on one site (`site` is ignored without scope): `publicVideoWhere`, without the
+ * episodes of the site's hidden podcasts and shows (`hidden`, from `hiddenPlaylists`), on that site, from a creator of
+ * that site. The read rule for videos and the review screen's New queue both build their query here, so the two say
+ * the same thing.
+ */
+export function publicVideoOnSite(o: ResolvedOptions, site: SiteId | null, hidden: string[]): Where {
+  const visible = [...publicVideoWhere(o), ...hiddenShowsWhere(hidden)]
+  const field = o.scope.field
+  if (!field) return { and: visible }
+  return { and: [...visible, { [field]: { equals: site } }, { [`creator.${field}`]: { equals: site } }] }
+}
+
+/**
+ * The episodes of the site's hidden podcasts and shows are left out of what the public reads, except a video a curator
+ * set to Always show. One read of the site's creators per request. If it can't be made, nothing is public.
+ */
+async function publicVideos(o: ResolvedOptions, req: PayloadRequest): Promise<Where | false> {
+  const site = o.scope.field ? await siteOf(o, req) : null
+  if (o.scope.field && site === null) return false
+  let hidden: string[]
+  try {
+    hidden = await once(req, `hiddenShows:${JSON.stringify(site)}`, (r) => hiddenPlaylists(o, hostReq(r), site))
+  } catch {
+    return false
+  }
+  return publicVideoOnSite(o, site, hidden)
+}
+
 export function readVideos(o: ResolvedOptions): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return anyOf([await publicPart(o, req, publicVideoWhere(o), true), onSites(o, await curateSites(o, req))])
+    return anyOf([await publicVideos(o, req), onSites(o, await curateSites(o, req))])
   }
 }
 
@@ -159,22 +221,84 @@ export const nobody: Access = () => false
 
 // ---------------------------------------------------------------- internal fields
 
+export { closeMarkAfter, closeMarkOnRead, closeScopedMark, scopedByGuard } from './mark.js'
+
 /**
  * Read access for a field that isn't for the public: only an admin, or a curator or editor of the record's own site.
- * Without a record (Payload asking whether a filter may use the field), anyone with a role passes here; the query
- * guard below then keeps their filter to their own sites.
+ * Without a record (Payload asking whether a filter, sort or distinct read may use the field), a curator or editor
+ * passes only on a query to one of the plugin's own collections that the query guard has kept to their own sites.
+ * Anywhere else, a host collection's query through a relationship included, only an admin passes.
  */
 export function staffField(o: ResolvedOptions, role: 'curate' | 'edit' | 'admin' = 'curate'): FieldAccess {
-  return async ({ req, doc }) => {
+  const rule: FieldAccess = async ({ req, doc }) => {
     if (await isAdmin(o, req)) return true
     if (role === 'admin') return false
     const sites = role === 'edit' ? await editSites(o, req) : await curateSites(o, req)
-    if (!doc) return sites.length > 0
+    if (!doc) return sites.length > 0 && scopedByGuard(req)
     return holds(o, sites, o.scope.field ? (doc as Record<string, unknown>)[o.scope.field] : null)
   }
+  READS_MARK.add(rule)
+  return rule
 }
 
-/** Every key a Where uses, `and` and `or` included, at any depth. */
+/**
+ * Read access for a field of a collection with no site field of its own, whose records take their site from a has-one
+ * relationship (`creator` on the rule log): only an admin, or a curator or editor of the related record's site, read
+ * from the database. A record whose related record or site can't be read is for an admin only. Without a record, the
+ * same as `staffField`: a curator or editor passes only on a query the query guard has kept to their own sites.
+ */
+export function staffFieldThrough(o: ResolvedOptions, own: string, relation: string, related: string): FieldAccess {
+  const rule: FieldAccess = async ({ req, doc }) => {
+    if (await isAdmin(o, req)) return true
+    const sites = await curateSites(o, req)
+    if (!doc) return sites.length > 0 && scopedByGuard(req)
+    if (!sites.length) return false
+    if (!o.scope.field) return true
+    const site = await siteThrough(o, req, own, relation, related, doc as Record<string, unknown>)
+    return site !== null && holds(o, sites, site)
+  }
+  READS_MARK.add(rule)
+  return rule
+}
+
+/** The site of a record's related record, read with access off, once per request for each record. Null when unknown. */
+async function siteThrough(o: ResolvedOptions, req: PayloadRequest, own: string, relation: string, related: string, doc: Record<string, unknown>): Promise<string | null> {
+  const field = o.scope.field
+  const payload = req?.payload
+  if (!field || !payload) return null
+  const read = (collection: string, id: string, key: string) =>
+    once(req, `through:${collection}:${id}`, async (r) => {
+      try {
+        const found = (await payload.findByID({ collection: collection as never, id, depth: 0, overrideAccess: true, disableErrors: true, select: { [key]: true } as never, req: hostReq(r) })) as Record<string, unknown> | null
+        return found?.[key] ?? null
+      } catch {
+        return null
+      }
+    })
+  // A read that selected only some fields may have left the relationship out.
+  const target = relation in doc ? idOf(doc[relation]) : doc.id !== undefined && doc.id !== null ? idOf(await read(own, String(doc.id), relation)) : null
+  if (target === null) return null
+  return idOf(await read(related, target, field))
+}
+
+/**
+ * Read access for a field or list whose values aren't all public (a creator's `shows`, an old own-filter name). A
+ * stored record's hidden values are taken out by the collection's read hook, so reading passes. Without a record
+ * (Payload asking whether a filter, sort or distinct read may use it), an admin passes, and a curator or editor passes
+ * only on a query to one of the plugin's own collections that the query guard has kept to their own sites. A query
+ * from a host collection through a relationship, a has-many `contains` included, is for an admin only.
+ */
+export function rowsListField(o: ResolvedOptions): FieldAccess {
+  const rule: FieldAccess = async ({ req, doc }) => {
+    if (doc) return true
+    if (await isAdmin(o, req)) return true
+    return (await curateSites(o, req)).length > 0 && scopedByGuard(req)
+  }
+  READS_MARK.add(rule)
+  return rule
+}
+
+/** Every key a Where uses, `and` and `or` (in any case, as Payload reads them) included, at any depth. */
 export function pathsOf(where: unknown, out: string[] = []): string[] {
   if (!where || typeof where !== 'object') return out
   if (Array.isArray(where)) {
@@ -182,43 +306,209 @@ export function pathsOf(where: unknown, out: string[] = []): string[] {
     return out
   }
   for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
-    if (k === 'and' || k === 'or') pathsOf(v, out)
+    const key = k.toLowerCase()
+    if ((key === 'and' || key === 'or') && Array.isArray(v)) pathsOf(v, out)
     else out.push(k)
   }
   return out
 }
 
+/** Every path a sort uses: a list, or text with commas, each with or without a leading `-` or `+`. */
+export function sortPaths(sort: unknown): string[] {
+  const parts = Array.isArray(sort) ? sort.flatMap((s) => (typeof s === 'string' ? s.split(',') : [])) : typeof sort === 'string' ? sort.split(',') : []
+  return parts.map((x) => x.trim()).filter(Boolean)
+}
+
+/**
+ * `own`: internal paths on this collection. A path is internal when it equals one or starts with it and a dot, so a
+ * list named here covers every field in it, later ones included. `related`: the same through a relationship.
+ */
 export type InternalPaths = { own: string[]; related?: Record<string, string[]> }
+
+/** A query path as Payload resolves it: no sort sign, GraphQL's `__` read as a dot, compared without case. */
+const normalPath = (path: string): string =>
+  path
+    .trim()
+    .replace(/^[-+]/, '')
+    .replace(/__/g, '.')
+    .replace(/\.(equals|in|exists|like|contains|not_equals|not_in|all|near|within|intersects|greater_than|greater_than_equal|less_than|less_than_equal|not_like)$/i, '')
+    .toLowerCase()
 
 /** True when a query path names an internal field, here or through a relationship (`creator.syncNote`). */
 export function touchesInternal(path: string, internal: InternalPaths): boolean {
-  const clean = path.replace(/^-/, '').replace(/\.(equals|in|exists|like|contains|not_equals|not_in)$/, '')
-  const top = clean.split('.')[0]!
-  if (internal.own.some((f) => clean === f || clean.startsWith(`${f}.`) || top === f)) return true
-  for (const [rel, fields] of Object.entries(internal.related ?? {}))
-    if (top === rel) {
-      const rest = clean.slice(rel.length + 1)
-      if (fields.some((f) => rest === f || rest.startsWith(`${f}.`))) return true
-    }
+  const clean = normalPath(path)
+  const under = (p: string, f: string) => {
+    const field = f.toLowerCase()
+    return p === field || p.startsWith(`${field}.`)
+  }
+  if (internal.own.some((f) => under(clean, f))) return true
+  for (const [rel, fields] of Object.entries(internal.related ?? {})) {
+    const r = rel.toLowerCase()
+    if (clean.startsWith(`${r}.`) && fields.some((f) => under(clean.slice(r.length + 1), f))) return true
+  }
   return false
+}
+
+/** Operators whose value is a GeoJSON object, not a query. */
+const GEO = new Set(['near', 'within', 'intersects'])
+
+/** True when a Where holds a query inside a value (a has-many `contains` with conditions on the related records). */
+export function hasNestedQuery(where: unknown): boolean {
+  if (!where || typeof where !== 'object') return false
+  if (Array.isArray(where)) return where.some(hasNestedQuery)
+  for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
+    const key = k.toLowerCase()
+    if ((key === 'and' || key === 'or') && Array.isArray(v)) {
+      if (hasNestedQuery(v)) return true
+      continue
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+    for (const [op, value] of Object.entries(v as Record<string, unknown>))
+      if (!GEO.has(op.toLowerCase()) && value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) return true
+  }
+  return false
+}
+
+/** True when a read asks for joined records with a filter or sort of its own. */
+const hasJoinQuery = (joins: unknown): boolean =>
+  Boolean(joins) && typeof joins === 'object' && Object.values(joins as Record<string, unknown>).some((j) => Boolean(j) && typeof j === 'object' && ('where' in (j as object) || 'sort' in (j as object)))
+
+/** The query guards, so `keepQueryGuardLast` can find them once the config is built. */
+const QUERY_GUARDS = new WeakSet<object>()
+
+/** Hooks of the plugin's own that may run after the query guard: they never read or pass on the request. */
+const AFTER_GUARD = new Set<unknown>([noCopy, shapeGuard])
+
+type GuardArgs = { where?: Where; sort?: string | string[]; field?: string; overrideAccess?: boolean; joins?: unknown; depth?: unknown; req?: PayloadRequest }
+type HookLists = { beforeOperation?: unknown[]; beforeRead?: unknown[]; afterOperation?: unknown[] }
+type CollectionLike = { slug?: string; fields?: unknown[]; defaultSort?: unknown; hooks?: HookLists }
+
+const warned = new WeakSet<object>()
+/** Logs once per Payload instance that the guard's hooks were moved, so staff filters on internal fields are refused. */
+function outOfPlace(payload: Payload | undefined, slug: string | undefined): void {
+  if (!payload || warned.has(payload)) return
+  warned.add(payload)
+  payload.logger?.warn?.(`Playlists: a beforeOperation hook was added after the query guard on "${slug}", or a beforeRead or afterOperation hook before its closing hooks. Curators' and editors' filters, sorts and distinct reads on non-public fields are refused until they're back in place. List Playlists after any plugin that adds such hooks when Payload starts.`)
+}
+
+/**
+ * Whether this query may carry an open mark. Fails closed: yes only when the guard is the last hook of its kind (only
+ * the plugin's own `noCopy` and shape check may follow it), the mark's closing hooks come first in `beforeRead` and
+ * `afterOperation`, the query has no nested query in a value and no filtered or sorted join, a distinct read asks for
+ * no depth, and every filter and sort path, the default sort included, stays on the record (see `resolvePath`). The
+ * one way off the record allowed is a field named in `crossings`: a has-one relationship to that collection, with the
+ * rest of the path on the related record. Those field names come back in `crossed`, for the guard to keep the related
+ * records to the person's sites too.
+ */
+function openFor(guard: unknown, collection: CollectionLike | undefined, a: GuardArgs, operation: string, payload: Payload | undefined, crossings: Record<string, string>): { open: boolean; crossed: string[] } {
+  const no = { open: false, crossed: [] }
+  if (!collection || !Array.isArray(collection.fields)) return no
+  const before = collection.hooks?.beforeOperation ?? []
+  const at = before.lastIndexOf(guard)
+  const inPlace = at >= 0 && before.slice(at + 1).every((h) => AFTER_GUARD.has(h)) && collection.hooks?.beforeRead?.[0] === closeMarkOnRead && collection.hooks?.afterOperation?.[0] === closeMarkAfter
+  if (!inPlace) {
+    outOfPlace(payload, collection.slug)
+    return no
+  }
+  if (hasNestedQuery(a.where) || hasJoinQuery(a.joins)) return no
+  if (operation === 'readDistinct' && a.depth !== undefined && a.depth !== null && a.depth !== 0 && a.depth !== '0') return no
+  const sort = a.sort ?? (operation === 'read' ? collection.defaultSort : undefined)
+  const paths = [...pathsOf(a.where), ...sortPaths(sort), ...(a.field !== undefined ? [a.field] : [])]
+  const ctx = pathContext(payload?.config)
+  const crossed = new Set<string>()
+  for (const path of paths) {
+    if (typeof path !== 'string') return no
+    const where = resolvePath(collection.fields as never, path, ctx)
+    if (where.kind === 'own') continue
+    if (where.kind !== 'crossing') return no
+    const f = where.field
+    const target = f.name ? crossings[f.name] : undefined
+    // Only a top-level has-one relationship named in `crossings`, to that collection, with nothing localized.
+    if (!target || f.type !== 'relationship' || f.relationTo !== target || f.hasMany || f.localized || segmentsOf(path)[0] !== f.name) return no
+    const related = (payload?.collections as Record<string, { config?: CollectionLike }> | undefined)?.[target]?.config
+    if (!related || !Array.isArray(related.fields) || resolvePath(related.fields as never, where.rest.join('.'), ctx).kind !== 'own') return no
+    crossed.add(f.name!)
+  }
+  return { open: true, crossed: [...crossed] }
 }
 
 /**
  * The query guard: a filter, sort or distinct read that uses an internal field is refused for anyone without a role,
- * and kept to their own sites for a curator or editor. An admin is left alone.
+ * and kept to their own sites for a curator or editor. An admin is left alone. A curator's or editor's query that the
+ * guard kept to their sites gets its own copy of the request, with a mark the internal fields' read rule asks for. The
+ * mark is open only when `openFor` says so; otherwise it's closed, and a curator's or editor's use of an internal field
+ * is refused. Any other query gets a closed mark if its request carried one. The guard runs last among the
+ * collection's `beforeOperation` hooks (`keepQueryGuardLast`), so it judges the query as the other hooks left it, and
+ * none of them is handed the copy.
+ *
+ * `crossings` names relationship fields whose related records the guard may keep to the person's sites as well, so a
+ * path through them can carry an open mark: `{ creator: 'creators' }` on videos.
+ *
+ * `sitePath` is where a record's site is, for a collection without a site field of its own: `creator.<field>` on the
+ * rule log. It defaults to the scope field.
  */
-export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'curate' | 'edit' | 'admin' = 'curate'): CollectionBeforeOperationHook {
-  return async ({ args, operation, req }) => {
+export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'curate' | 'edit' | 'admin' = 'curate', crossings: Record<string, string> = {}, sitePath?: string): CollectionBeforeOperationHook {
+  const guard: CollectionBeforeOperationHook = async ({ args, collection, operation, req: hookReq }) => {
     if (!['read', 'count', 'readDistinct'].includes(operation)) return args
-    const a = args as { where?: Where; sort?: string | string[]; field?: string; overrideAccess?: boolean }
-    if (a.overrideAccess === true) return args
-    const sorts = (Array.isArray(a.sort) ? a.sort : typeof a.sort === 'string' ? a.sort.split(',') : []).map((x) => x.trim()).filter(Boolean)
-    const used = [...pathsOf(a.where), ...sorts, ...(typeof a.field === 'string' ? [a.field] : [])]
-    if (!used.some((p) => touchesInternal(p, internal))) return args
-    if (await isAdmin(o, req)) return args
+    const a = args as GuardArgs
+    const req = a.req ?? hookReq
+    // A mark carried in from an outer query is closed for this one.
+    const inherited = () => {
+      if (a.req && markOf(a.req)) a.req = withMark(a.req, false)
+      return args
+    }
+    if (a.overrideAccess === true) return inherited()
+    const used = [...pathsOf(a.where), ...sortPaths(a.sort), ...(typeof a.field === 'string' ? [a.field] : [])]
+    if (!used.some((p) => touchesInternal(p, internal))) return inherited()
+    if (await isAdmin(o, req)) return inherited()
     const sites = role === 'admin' ? [] : role === 'edit' ? await editSites(o, req) : await curateSites(o, req)
     if (!sites.length) throw new Forbidden(req.t)
-    if (o.scope.field) a.where = a.where && Object.keys(a.where).length ? { and: [a.where, { [o.scope.field]: { in: sites } }] } : { [o.scope.field]: { in: sites } }
+    const field = o.scope.field
+    const { open, crossed } = openFor(guard, collection as unknown as CollectionLike, a, operation, req?.payload, crossings)
+    if (field) {
+      const limits: Where[] = [{ [sitePath ?? field]: { in: sites } }, ...(open ? crossed.map((name) => ({ [`${name}.${field}`]: { in: sites } })) : [])]
+      a.where = a.where && Object.keys(a.where).length ? { and: [a.where, ...limits] } : limits.length === 1 ? limits[0]! : { and: limits }
+    }
+    if (a.req) a.req = withMark(a.req, open)
     return args
   }
+  QUERY_GUARDS.add(guard)
+  return guard
+}
+
+/**
+ * Puts the query guard last among each collection's `beforeOperation` hooks, and the mark's closing hooks first in
+ * `beforeRead` and `afterOperation`, once the whole config is built. Called before `keepShape` and `keepNoCopy`, which
+ * then wrap their own checks around it. If code that runs after this adds a hook in one of those places, every query's
+ * mark stays closed (staff filters on internal fields are refused), and the first such query logs a warning.
+ */
+export function keepQueryGuardLast(payload: Payload, slugs: string[]): void {
+  for (const slug of slugs) {
+    const config = (payload.collections as Record<string, { config: { hooks: HookLists } } | undefined>)[slug]?.config
+    if (!config) continue
+    const before = config.hooks.beforeOperation ?? []
+    config.hooks.beforeOperation = [...before.filter((h) => !QUERY_GUARDS.has(h as object)), ...before.filter((h) => QUERY_GUARDS.has(h as object))]
+    config.hooks.beforeRead = [closeMarkOnRead, ...(config.hooks.beforeRead ?? []).filter((h) => h !== closeMarkOnRead)]
+    config.hooks.afterOperation = [closeMarkAfter, ...(config.hooks.afterOperation ?? []).filter((h) => h !== closeMarkAfter)]
+    closeFieldRules(config as unknown as RuleHolder)
+  }
+  // Blocks shared through `blockReferences` keep their fields in the config's own list.
+  for (const block of (payload.config as { blocks?: RuleHolder[] }).blocks ?? []) closeFieldRules(block)
+}
+
+type RuleHolder = { access?: Record<string, unknown>; fields?: RuleHolder[]; flattenedFields?: RuleHolder[]; tabs?: RuleHolder[]; blocks?: RuleHolder[] }
+
+/**
+ * Every field rule on the collection that isn't one of the plugin's mark readers (a host's own, from an override or a
+ * later plugin) is handed a request with a closed mark. Payload's flattened copies share the rule objects, and both
+ * are walked.
+ */
+function closeFieldRules(holder: RuleHolder, seen = new WeakSet<object>()): void {
+  if (!holder || typeof holder !== 'object' || seen.has(holder)) return
+  seen.add(holder)
+  if (holder.access && typeof holder.access === 'object' && !seen.has(holder.access)) {
+    seen.add(holder.access)
+    for (const key of Object.keys(holder.access)) holder.access[key] = closedForHost(holder.access[key])
+  }
+  for (const list of [holder.fields, holder.flattenedFields, holder.tabs, holder.blocks]) for (const f of Array.isArray(list) ? list : []) closeFieldRules(f, seen)
 }

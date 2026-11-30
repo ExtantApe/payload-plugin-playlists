@@ -265,7 +265,7 @@ describe('the review queue', () => {
     const mine = (await reviewQueue(await reqOf(curator))) as Doc
     expect(mine.rows.map((r: Doc) => r.id).sort()).toEqual([ids.a0, ids.a1, ids.a2].sort())
     expect(mine.total).toBe(3)
-    expect(Object.keys(mine.rows[0]).sort()).toEqual(['creator', 'description', 'duration', 'embeddable', 'id', 'kind', 'publishedAt', 'reason', 'thumbnail', 'title', 'youtubeId'])
+    expect(Object.keys(mine.rows[0]).sort()).toEqual(['choice', 'creator', 'description', 'duration', 'embeddable', 'id', 'kind', 'publishedAt', 'reason', 'thumbnail', 'title', 'topicState', 'youtubeId'])
     expect(mine.rows[0]).toMatchObject({ creator: 'Made-up picked A', reason: 'Made-up reason' })
     expect((await reviewQueue(await reqOf(staff))) as Doc).toMatchObject({ total: 3 })
     const theirs = (await reviewQueue(await reqOf(curatorB, 'A'))) as Doc
