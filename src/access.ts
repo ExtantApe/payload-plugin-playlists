@@ -1,6 +1,6 @@
-import { Forbidden, type Access, type CollectionBeforeOperationHook, type FieldAccess, type Payload, type PayloadRequest, type Where } from 'payload'
+import { Forbidden, isolateObjectProperty, type Access, type CollectionBeforeOperationHook, type FieldAccess, type Payload, type PayloadRequest, type Where } from 'payload'
 
-import { closeMarkAfter, closeMarkOnRead, closedForHost, hostReq, markOf, READS_MARK, scopedByGuard, withMark } from './mark.js'
+import { closeMarkAfter, closeMarkOnRead, closedForHost, hostReq, markOf, READS_MARK, scopedByGuard, userIdentity, withMark } from './mark.js'
 import { noCopy } from './noCopy.js'
 import { resolvePath, pathContext, segmentsOf } from './queryPaths.js'
 import { shapeGuard } from './shape.js'
@@ -42,27 +42,55 @@ export async function siteOf(o: ResolvedOptions, req: PayloadRequest): Promise<S
   }
 }
 
-/** One answer per request for each question: field access asks for every field of every record. */
-const memo = new WeakMap<object, Map<string, Promise<unknown>>>()
-function once<T>(req: PayloadRequest, key: string, fn: () => Promise<T>): Promise<T> {
-  if (!req || typeof req !== 'object') return fn()
-  let m = memo.get(req)
-  if (!m) memo.set(req, (m = new Map()))
-  if (!m.has(key)) m.set(key, fn())
-  return m.get(key) as Promise<T>
+type Answers = Map<string, Promise<unknown>>
+/** A request's answers: for each signed-in user object, and for signed out, kept apart. */
+type RequestAnswers = { people: WeakMap<object, Answers>; signedOut: Answers }
+const memo = new WeakMap<object, RequestAnswers>()
+
+/** A copy of the request whose user stays `user`, whatever is later set on the request itself. */
+function pinned(req: PayloadRequest, user: unknown): PayloadRequest {
+  const copy = isolateObjectProperty(req, 'user')
+  ;(copy as { user: unknown }).user = user
+  return copy
 }
 
-export const isAdmin = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'admin', () => exactlyTrue(() => o.scope.isAdmin(hostReq(req))))
+/**
+ * One answer per request and person for each question: field access asks for every field of every record. An answer
+ * belongs to the request and the user it was worked out for, the user object and its collection and ID alike, so host
+ * code that hands the same request to another user, or signs it out, gets fresh answers. Signed out keeps answers of
+ * its own. A user that isn't an object is never remembered. `fn` is handed a copy of the request that keeps the user
+ * the answer is stored under, and must read the user (and hand a request to host code) only through it, so an answer is
+ * worked out wholly for that user even if the request's user changes while it runs.
+ */
+function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadRequest) => Promise<T>): Promise<T> {
+  if (!req || typeof req !== 'object') return fn(req)
+  const user = (req as { user?: unknown }).user
+  const own = pinned(req, user)
+  if (user !== null && user !== undefined && typeof user !== 'object') return fn(own)
+  let r = memo.get(req)
+  if (!r) memo.set(req, (r = { people: new WeakMap(), signedOut: new Map() }))
+  let m: Answers
+  let full = key
+  if (user) {
+    m = r.people.get(user) ?? new Map()
+    r.people.set(user, m)
+    full = `${userIdentity(user)}|${key}`
+  } else m = r.signedOut
+  if (!m.has(full)) m.set(full, fn(own))
+  return m.get(full) as Promise<T>
+}
+
+export const isAdmin = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'admin', (r) => exactlyTrue(() => o.scope.isAdmin(hostReq(r))))
 
 /** Editors may curate too. */
 export function curateSites(o: ResolvedOptions, req: PayloadRequest): Promise<SiteId[]> {
-  return once(req, 'curate', async () => {
-    const [c, e] = [await sitesFor(o, req, 'curate'), await sitesFor(o, req, 'edit')]
+  return once(req, 'curate', async (r) => {
+    const [c, e] = [await sitesFor(o, r, 'curate'), await sitesFor(o, r, 'edit')]
     return [...new Set([...c, ...e])]
   })
 }
 
-export const editSites = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'edit', () => sitesFor(o, req, 'edit'))
+export const editSites = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'edit', (r) => sitesFor(o, r, 'edit'))
 
 /** Where a person's sites are: a list of sites as a query, `true` without scope, false when they hold none. */
 function onSites(o: ResolvedOptions, sites: SiteId[]): Where | boolean {
@@ -149,7 +177,7 @@ async function publicVideos(o: ResolvedOptions, req: PayloadRequest): Promise<Wh
   if (o.scope.field && site === null) return false
   let hidden: string[]
   try {
-    hidden = await once(req, 'hiddenShows', () => hiddenPlaylists(o, hostReq(req), site))
+    hidden = await once(req, `hiddenShows:${JSON.stringify(site)}`, (r) => hiddenPlaylists(o, hostReq(r), site))
   } catch {
     return false
   }
@@ -211,6 +239,46 @@ export function staffField(o: ResolvedOptions, role: 'curate' | 'edit' | 'admin'
   }
   READS_MARK.add(rule)
   return rule
+}
+
+/**
+ * Read access for a field of a collection with no site field of its own, whose records take their site from a has-one
+ * relationship (`creator` on the rule log): only an admin, or a curator or editor of the related record's site, read
+ * from the database. A record whose related record or site can't be read is for an admin only. Without a record, the
+ * same as `staffField`: a curator or editor passes only on a query the query guard has kept to their own sites.
+ */
+export function staffFieldThrough(o: ResolvedOptions, own: string, relation: string, related: string): FieldAccess {
+  const rule: FieldAccess = async ({ req, doc }) => {
+    if (await isAdmin(o, req)) return true
+    const sites = await curateSites(o, req)
+    if (!doc) return sites.length > 0 && scopedByGuard(req)
+    if (!sites.length) return false
+    if (!o.scope.field) return true
+    const site = await siteThrough(o, req, own, relation, related, doc as Record<string, unknown>)
+    return site !== null && holds(o, sites, site)
+  }
+  READS_MARK.add(rule)
+  return rule
+}
+
+/** The site of a record's related record, read with access off, once per request for each record. Null when unknown. */
+async function siteThrough(o: ResolvedOptions, req: PayloadRequest, own: string, relation: string, related: string, doc: Record<string, unknown>): Promise<string | null> {
+  const field = o.scope.field
+  const payload = req?.payload
+  if (!field || !payload) return null
+  const read = (collection: string, id: string, key: string) =>
+    once(req, `through:${collection}:${id}`, async (r) => {
+      try {
+        const found = (await payload.findByID({ collection: collection as never, id, depth: 0, overrideAccess: true, disableErrors: true, select: { [key]: true } as never, req: hostReq(r) })) as Record<string, unknown> | null
+        return found?.[key] ?? null
+      } catch {
+        return null
+      }
+    })
+  // A read that selected only some fields may have left the relationship out.
+  const target = relation in doc ? idOf(doc[relation]) : doc.id !== undefined && doc.id !== null ? idOf(await read(own, String(doc.id), relation)) : null
+  if (target === null) return null
+  return idOf(await read(related, target, field))
 }
 
 /**
@@ -375,8 +443,11 @@ function openFor(guard: unknown, collection: CollectionLike | undefined, a: Guar
  *
  * `crossings` names relationship fields whose related records the guard may keep to the person's sites as well, so a
  * path through them can carry an open mark: `{ creator: 'creators' }` on videos.
+ *
+ * `sitePath` is where a record's site is, for a collection without a site field of its own: `creator.<field>` on the
+ * rule log. It defaults to the scope field.
  */
-export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'curate' | 'edit' | 'admin' = 'curate', crossings: Record<string, string> = {}): CollectionBeforeOperationHook {
+export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'curate' | 'edit' | 'admin' = 'curate', crossings: Record<string, string> = {}, sitePath?: string): CollectionBeforeOperationHook {
   const guard: CollectionBeforeOperationHook = async ({ args, collection, operation, req: hookReq }) => {
     if (!['read', 'count', 'readDistinct'].includes(operation)) return args
     const a = args as GuardArgs
@@ -395,7 +466,7 @@ export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'c
     const field = o.scope.field
     const { open, crossed } = openFor(guard, collection as unknown as CollectionLike, a, operation, req?.payload, crossings)
     if (field) {
-      const limits: Where[] = [{ [field]: { in: sites } }, ...(open ? crossed.map((name) => ({ [`${name}.${field}`]: { in: sites } })) : [])]
+      const limits: Where[] = [{ [sitePath ?? field]: { in: sites } }, ...(open ? crossed.map((name) => ({ [`${name}.${field}`]: { in: sites } })) : [])]
       a.where = a.where && Object.keys(a.where).length ? { and: [a.where, ...limits] } : limits.length === 1 ? limits[0]! : { and: limits }
     }
     if (a.req) a.req = withMark(a.req, open)

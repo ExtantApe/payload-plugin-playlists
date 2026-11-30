@@ -1,4 +1,4 @@
-import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
+import { commitTransaction, createLocalReq, initTransaction, isolateObjectProperty, killTransaction, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue, idOf } from './access.js'
 import { curationFor, ownContext, syncContext, topicNames } from './collections.js'
@@ -12,6 +12,7 @@ import { safeGet } from './safeFetch.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
 import { displayOf, HELD_FOR_SHOWS, showsOf, siteDisplayOf, type ShowRow } from './shows.js'
 import { patternProblem, ruleForTitle, type TitleRule } from './titlePattern.js'
+import { logRuleUse } from './ruleLog.js'
 import type { Classified, ResolvedOptions, SiteId, PlaylistsNotice } from './types.js'
 import { COST, dataApi, scrub, YouTubeError, type DataApi, type YtVideo } from './youtube.js'
 
@@ -130,6 +131,39 @@ async function lock(payload: Payload, o: ResolvedOptions, id: string, now: Date)
   return r.modifiedCount === 1
 }
 
+/** Lets go of this run's lock, as the lock was taken: outside any transaction. */
+async function unlock(payload: Payload, o: ResolvedOptions, id: string, now: Date): Promise<void> {
+  const model = (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<unknown> }> }).collections[o.collections.creators]
+  await model?.updateOne({ _id: id, syncingSince: now }, { $set: { syncingSince: null } }).catch(() => undefined)
+}
+
+/**
+ * Thrown by `syncCreator` when it was handed a request with a transaction and that transaction is gone: rolled back by a
+ * write that failed, or by the sync itself because a video a title rule showed couldn't be saved with its rule log line.
+ * Nothing the run did in that transaction is kept, and the run writes nothing more.
+ */
+export class SyncTransactionLost extends Error {
+  constructor(why: string) {
+    super(`Playlists: the sync stopped, and its caller’s transaction was rolled back: ${why}`)
+    this.name = 'SyncTransactionLost'
+  }
+}
+
+const transactionOf = async (req: PayloadRequest): Promise<string | number | null> => {
+  const id = (req as { transactionID?: unknown }).transactionID
+  const v = id instanceof Promise ? await id.catch(() => null) : id
+  return typeof v === 'string' || typeof v === 'number' ? v : null
+}
+
+/** Whether the transaction `id` is still the request's and still open in the database. */
+async function stillOpen(payload: Payload, req: PayloadRequest, id: string | number): Promise<boolean> {
+  if ((await transactionOf(req)) !== id) return false
+  const sessions = (payload.db as { sessions?: Record<string, { inTransaction?: () => boolean } | undefined> }).sessions
+  if (!sessions) return true
+  const session = sessions[String(id)]
+  return Boolean(session && (typeof session.inTransaction !== 'function' || session.inTransaction()))
+}
+
 /**
  * Sync one creator. `full` reads the whole uploads list (monthly); `recheck` re-reads every stored video (weekly), marking
  * gone ones and bringing YouTube's titles up to date. `budget` caps how many videos are examined this run.
@@ -139,6 +173,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const nowDate = opts.now ?? new Date()
   const now = () => nowDate
   const req = opts.req ?? (await createLocalReq({}, payload))
+  // The caller's transaction, when it handed one: the run's writes join it, and the run never goes on without it.
+  const callerTx = opts.req ? await transactionOf(opts.req) : null
   const env = await contextFor(payload, o, req, now)
   const report: SyncReport = { creator: creatorId, site: null, added: 0, updated: 0, passed: 0, review: 0, unavailable: 0, returned: 0, cleared: 0, units: 0, note: '' }
   const creator = (await payload.findByID({ collection: o.collections.creators, id: creatorId, depth: 0, overrideAccess: true, disableErrors: true })) as unknown as Creator | null
@@ -266,14 +302,41 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const heldBack = (id: string, existing?: Stored): boolean =>
     (!existing || existing.hiddenReason === HELD_FOR_SHOWS) && mayHide().some((pid) => !showLists.get(pid)?.complete && !showLists.get(pid)?.ids.has(id))
 
-  const write = async (existing: Stored | undefined, data: Record<string, unknown>) => {
+  /** Before each write: a run whose caller's transaction is gone writes nothing more. */
+  const ensureTx = async () => {
+    if (callerTx !== null && !(await stillOpen(payload, req, callerTx))) throw new SyncTransactionLost('a write in it failed')
+  }
+  const write = async (existing: Stored | undefined, data: Record<string, unknown>, via: PayloadRequest = req): Promise<string> => {
+    await ensureTx()
     const scoped = o.scope.field ? { ...data, [o.scope.field]: creator[o.scope.field] !== undefined ? idOf(creator[o.scope.field]) : undefined } : data
     if (existing) {
-      await payload.update({ collection: o.collections.videos, id: existing.id, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(req) })
+      await payload.update({ collection: o.collections.videos, id: existing.id, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(via) })
       report.updated++
-    } else {
-      await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(req) })
-      report.added++
+      return String(existing.id)
+    }
+    const made = await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(via) })
+    report.added++
+    return String(made.id)
+  }
+  /**
+   * A video a title rule showed, with its line in the rule log, in one transaction: the caller's, when its request has
+   * one, else one of its own. Both are saved, or neither is, and a failure stops the run like any failed write.
+   */
+  const writeWithLine = async (existing: Stored | undefined, data: Record<string, unknown>, by: { pattern: string; rule: string | null }): Promise<void> => {
+    const w = isolateObjectProperty(req, ['context', 'transactionID'])
+    const mine = await initTransaction(w)
+    try {
+      const video = await write(existing, data, w)
+      await logRuleUse(payload, { video, creator: creatorId, pattern: by.pattern, rule: by.rule, by: 'sync', user: null, req: w })
+      if (mine) await commitTransaction(w)
+    } catch (error) {
+      if (mine) await killTransaction(w)
+      else if (callerTx !== null) {
+        // The video was written in the caller's transaction: roll it back, so the show can't stay without its line.
+        await killTransaction(req)
+        throw new SyncTransactionLost(`a video a title rule showed couldn’t be saved with its rule log line (${(error as Error | null)?.message ?? 'unknown error'})`)
+      }
+      throw error
     }
   }
 
@@ -480,7 +543,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           if (hit) report.ruleShown = (report.ruleShown ?? 0) + 1
         }
         if (o.topics) Object.assign(data, await topicState(o, req, ch, c, passedRules, rules.topic.has(v.id) || titles.some((x) => v.title.toLowerCase().includes(x))))
-        await write(existing, data)
+        if (data.ruleShown === true) await writeWithLine(existing, data, data.shownByRule as { pattern: string; rule: string | null })
+        else await write(existing, data)
         if (passedRules) report.passed++
         else if (!hidden) report.review++
       }
@@ -515,16 +579,23 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         const get = robotsGate(o.shows?.get ?? safeGet)
         for (const row of shows) {
           if (hidden(row)) continue
+          await ensureTx()
           const result = await storeShowCover({ payload, o, req: ownContext(req), site, creator: { id: creatorId, name: creator.name }, get, owned }, row).catch(() => 'failed' as const)
           if (result === 'failed' || result === 'feed-failed') notes.push(`${row.name?.trim() || 'A show'}: ${result === 'failed' ? 'its cover couldn’t be read.' : 'its feed gave no cover, so the one before stays.'}`)
         }
         state.coversAt = nowDate.toISOString()
       }
+      await ensureTx()
       await deleteUnusedCovers({ payload, o, req: ownContext(req), creatorId }, shows, owned)
       state.coverMedia = [...owned]
     }
     if (api && (opts.recheck || opts.full)) await recheck(await storedOf(), (b) => call(COST.videos, () => api.videos(b)), write, report)
   } catch (error) {
+    if (callerTx !== null && (error instanceof SyncTransactionLost || !(await stillOpen(payload, req, callerTx)))) {
+      await killTransaction(req)
+      await unlock(payload, o, creatorId, nowDate)
+      throw error instanceof SyncTransactionLost ? error : new SyncTransactionLost((error as Error | null)?.message ?? 'unknown error')
+    }
     if (error instanceof Stop) {
       report.stopped = error.why
       notes.push(error.why === 'cap' ? `Today’s cap of ${o.dailyUnitCap} units is reached; the next run continues.` : error.why === 'site-cap' ? `This site’s share of today’s units (${o.siteDailyUnitCap}) is used; the next run continues tomorrow.` : 'YouTube’s daily quota is used up; the next run continues.')
@@ -535,14 +606,26 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       await tell(o, req, env.enabled, { kind: 'playlists.sync-problem', site, creator: creatorId, problem: 'error', note: message })
     }
   }
-  if (o.goneMode === 'clear') report.cleared = await clearGone(payload, o, creatorId, nowDate, req)
+  /** The run's last writes: in a caller's transaction, one that fails, or finds the transaction gone, ends the run. */
+  const lastly = async <T>(work: () => Promise<T>): Promise<T> => {
+    try {
+      await ensureTx()
+      return await work()
+    } catch (error) {
+      if (callerTx === null) throw error
+      await killTransaction(req)
+      await unlock(payload, o, creatorId, nowDate)
+      throw error instanceof SyncTransactionLost ? error : new SyncTransactionLost((error as Error | null)?.message ?? 'unknown error')
+    }
+  }
+  if (o.goneMode === 'clear') report.cleared = await lastly(() => clearGone(payload, o, creatorId, nowDate, req))
   const done = channels.every((c) => c.backfillDone)
   notes.unshift(
     `${report.added} new, ${report.updated} updated: ${report.passed} passed the rules, ${report.review} wait for review.${report.unavailable ? ` ${report.unavailable} gone from YouTube.` : ''}${report.returned ? ` ${report.returned} back on YouTube.` : ''}${report.units ? ` ${report.units} API units.` : ''}${!api || done ? '' : ' More history next run.'}`,
   )
   report.note = notes.join(' ')
   const finished = !report.stopped
-  await payload.update({
+  await lastly(() => payload.update({
     collection: o.collections.creators,
     id: creatorId,
     data: {
@@ -561,7 +644,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     depth: 0,
     context: syncContext,
     req: ownContext(req),
-  })
+  }))
   return report
 }
 
@@ -603,7 +686,7 @@ async function topicState(o: ResolvedOptions, req: PayloadRequest, ch: Channel, 
  * that came back are judged again at the next sync. YouTube's own title, description and thumbnail follow YouTube, for
  * locked videos too.
  */
-async function recheck(stored: Map<string, Stored>, videos: (ids: string[]) => Promise<YtVideo[]>, write: (e: Stored, d: Record<string, unknown>) => Promise<void>, report: SyncReport) {
+async function recheck(stored: Map<string, Stored>, videos: (ids: string[]) => Promise<YtVideo[]>, write: (e: Stored, d: Record<string, unknown>) => Promise<unknown>, report: SyncReport) {
   const all = [...stored.values()]
   for (let i = 0; i < all.length; i += 50) {
     const batch = all.slice(i, i + 50)

@@ -81,8 +81,9 @@ export type GoneVideos = 'keep' | 'clear'
 export type CollectionOverride = (collection: CollectionConfig) => CollectionConfig
 
 export type PlaylistsOptions = {
-  collections?: { creators?: string; videos?: string; usage?: string }
-  overrides?: { creators?: CollectionOverride; videos?: CollectionOverride; usage?: CollectionOverride }
+  /** Slugs. `ruleLog` defaults to `playlists-rule-log`; a site with its own rule log passes that slug here. */
+  collections?: { creators?: string; videos?: string; usage?: string; ruleLog?: string }
+  overrides?: { creators?: CollectionOverride; videos?: CollectionOverride; usage?: CollectionOverride; ruleLog?: CollectionOverride }
   scope: ScopeProvider
   youtube?: {
     /** The Data API key. The plugin never reads `process.env`. `null` means RSS-only. */
@@ -189,7 +190,7 @@ export type PlaylistsOptions = {
 }
 
 export type ResolvedOptions = PlaylistsOptions & {
-  collections: { creators: string; videos: string; usage: string }
+  collections: { creators: string; videos: string; usage: string; ruleLog: string }
   kinds: Option[]
   shownKinds: string[]
   topicKinds: string[]

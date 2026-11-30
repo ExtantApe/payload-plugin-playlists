@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { APIError, Forbidden, isolateObjectProperty, NotFound, slugField, type CollectionAfterChangeHook, type CollectionAfterErrorHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
+import { APIError, Forbidden, isolateObjectProperty, NotFound, slugField, type Access, type CollectionAfterChangeHook, type CollectionAfterErrorHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
-import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, sitesFor, staffField, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
+import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, sitesFor, staffField, staffFieldThrough, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
 import { AlreadyDecided, CrossSite, NotLiftable, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
@@ -69,6 +69,7 @@ export function internalPaths(o: ResolvedOptions) {
     creators: { own: creators } as InternalPaths,
     videos: { own: videos, related: { creator: creators } } as InternalPaths,
     usage: { own: INTERNAL_USAGE_FIELDS } as InternalPaths,
+    ruleLog: { own: INTERNAL_RULE_LOG_FIELDS } as InternalPaths,
   }
 }
 
@@ -1102,6 +1103,47 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
   }
 }
 
+/** Who may read the rule log: an admin, or a curator or editor of the logged creator's site. */
+function readRuleLog(o: ResolvedOptions): Access {
+  return async ({ req }) => {
+    if (await isAdmin(o, req)) return true
+    const sites = await curateSites(o, req)
+    if (!sites.length) return false
+    return o.scope.field ? { [`creator.${o.scope.field}`]: { in: sites } } : true
+  }
+}
+
+/**
+ * Every field of the rule log, its timestamps included: none is public. Only an admin, and the curators and editors of
+ * the logged creator's site, read, filter or sort on them.
+ */
+export const INTERNAL_RULE_LOG_FIELDS = ['video', 'creator', 'pattern', 'rule', 'by', 'user', 'createdAt', 'updatedAt']
+
+/**
+ * One line for each video a title pattern or a title rule showed: which video, which pattern or saved rule, and who
+ * (the sync, or a person). Written by the server only; read by the logged creator's site's curators and editors.
+ */
+function ruleLogBase(o: ResolvedOptions): CollectionConfig {
+  return {
+    slug: o.collections.ruleLog,
+    labels: { singular: 'Title rule use', plural: 'Title rule log' },
+    admin: { group: o.labels?.group ?? 'Playlists', useAsTitle: 'pattern', defaultColumns: ['pattern', 'video', 'creator', 'by', 'createdAt'] },
+    access: { read: readRuleLog(o), create: nobody, update: nobody, delete: nobody },
+    fields: [
+      { name: 'video', type: 'relationship', relationTo: o.collections.videos, required: true, index: true },
+      { name: 'creator', type: 'relationship', relationTo: o.collections.creators, required: true, index: true },
+      { name: 'pattern', type: 'text', required: true },
+      { name: 'rule', type: 'text', admin: { description: 'The saved rule’s row ID, when a saved rule was used.' } },
+      { name: 'by', type: 'select', required: true, options: [{ label: 'The sync', value: 'sync' }, { label: 'A person', value: 'curator' }] },
+      { name: 'user', type: 'text', admin: { description: 'The ID of the person, when a person showed it.' } },
+      // Payload's own timestamps, named here so they carry the same read rule as the rest.
+      { name: 'updatedAt', type: 'date', index: true, admin: { disableBulkEdit: true, hidden: true }, label: ({ t }) => t('general:updatedAt') },
+      { name: 'createdAt', type: 'date', index: true, admin: { disableBulkEdit: true, hidden: true }, label: ({ t }) => t('general:createdAt') },
+    ],
+    timestamps: true,
+  }
+}
+
 function usageBase(o: ResolvedOptions): CollectionConfig {
   return {
     slug: o.collections.usage,
@@ -1231,6 +1273,13 @@ export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
 export function videosCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
   return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos, 'curate', { creator: o.collections.creators }))
+}
+
+export function ruleLogCollection(o: ResolvedOptions): CollectionConfig {
+  // A line has no site field of its own: it is on its creator's site, for its fields and for the query guard alike.
+  const read = staffFieldThrough(o, o.collections.ruleLog, 'creator', o.collections.creators)
+  const guard = queryGuard(o, internalPaths(o).ruleLog, 'curate', { creator: o.collections.creators, video: o.collections.videos }, o.scope.field ? `creator.${o.scope.field}` : undefined)
+  return withGuards(ruleLogBase(o), read, INTERNAL_RULE_LOG_FIELDS, {}, guard)
 }
 
 export function usageCollection(o: ResolvedOptions): CollectionConfig {

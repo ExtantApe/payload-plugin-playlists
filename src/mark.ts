@@ -8,18 +8,38 @@ import { isolateObjectProperty, type CollectionAfterOperationHook, type Collecti
  * query's records come back from the database, so a query made later inside this one's hooks doesn't carry it either.
  */
 const SCOPED = Symbol('playlists.scopedQuery')
-type ScopedMark = { open: boolean }
+/** `user` and `who`: the user the guard judged the query for, so the mark passes only while the request still has them. */
+type ScopedMark = { open: boolean; user: unknown; who: string }
+
+/** A user's collection and ID, as text, for telling users apart. Signed out is its own value. */
+export function userIdentity(user: unknown): string {
+  if (!user || typeof user !== 'object') return 'signed-out'
+  const u = user as { collection?: unknown; id?: unknown }
+  return JSON.stringify([String(u.collection ?? ''), String(u.id ?? '')])
+}
+
+const userOfReq = (req: PayloadRequest): unknown => (req as { user?: unknown }).user ?? null
 
 export const markOf = (req: PayloadRequest): ScopedMark | undefined =>
   req && typeof req === 'object' ? ((req as unknown as Record<symbol, unknown>)[SCOPED] as ScopedMark | undefined) : undefined
 
-/** True only while the query guard's mark is open on this query's request. */
-export const scopedByGuard = (req: PayloadRequest): boolean => markOf(req)?.open === true
+/**
+ * True only while the query guard's mark is open on this query's request, and the request still has the user the
+ * guard judged the query for (the same user object, collection and ID). A request handed to another user, or signed
+ * out, fails.
+ */
+export const scopedByGuard = (req: PayloadRequest): boolean => {
+  const m = markOf(req)
+  if (m?.open !== true) return false
+  const user = userOfReq(req)
+  return m.user === user && m.who === userIdentity(user)
+}
 
 /** A copy of the request for one query, carrying a mark of its own: open, or closed so an inherited one can't pass. */
 export function withMark(req: PayloadRequest, open: boolean): PayloadRequest {
   const copy = isolateObjectProperty(req, SCOPED as unknown as keyof PayloadRequest)
-  ;(copy as unknown as Record<symbol, unknown>)[SCOPED] = { open } satisfies ScopedMark
+  const user = userOfReq(req)
+  ;(copy as unknown as Record<symbol, unknown>)[SCOPED] = { open, user, who: userIdentity(user) } satisfies ScopedMark
   return copy
 }
 
