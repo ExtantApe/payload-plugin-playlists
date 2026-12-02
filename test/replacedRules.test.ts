@@ -57,6 +57,16 @@ async function asked(path: string) {
   return [...answers]
 }
 
+/** The same, asked by a query on another collection that reaches creators through its `creator` field. */
+async function askedVia(collection: string, path: string) {
+  answers.length = 0
+  for (const v of [HIDDEN, NONE]) {
+    const req = await createLocalReq({ user: curatorA as never, context: { site: 'A', ask: v } }, payload)
+    await payload.count({ collection: collection as never, where: { and: [{ 'creator.shows.name': { exists: true } }, { [path]: { exists: false } }] }, overrideAccess: false, req })
+  }
+  return [...answers]
+}
+
 describe('a field rule put in place after startup', () => {
   it('a rule swapped in on a field is handed a closed mark, and its query about another site’s creator is refused alike', async () => {
     const field = creatorsConfig().flattenedFields.find((f) => f.name === 'laterTag')!
@@ -81,6 +91,35 @@ describe('a field rule put in place after startup', () => {
     expect((a as { ok: boolean }).ok).toBe(false)
     expect(a).toEqual(b)
   })
+
+  // The mark of a query on videos or on the rule log is also what the creator's field rules are asked with, for a
+  // path through `creator`. A rule replaced on creators is closed there too.
+  for (const [collection, label] of [['videos', 'videos'], ['playlists-rule-log', 'the rule log']] as const) {
+    it(`a rule swapped in on creators is handed a closed mark by a query on ${label} through its creator`, async () => {
+      const field = creatorsConfig().flattenedFields.find((f) => f.name === 'laterTag')!
+      field.access = { ...field.access, read: probing }
+      seen.length = 0
+      const [a, b] = await askedVia(collection, 'creator.laterTag')
+      expect(seen.length).toBeGreaterThan(0)
+      expect(seen.filter(Boolean)).toEqual([])
+      expect((a as { ok: boolean }).ok).toBe(false)
+      expect((a as { status: number }).status).toBe(400)
+      expect(a).toEqual(b)
+    })
+
+    it(`a field added to creators at runtime is handed a closed mark by a query on ${label} through its creator`, async () => {
+      const config = creatorsConfig()
+      const added = { name: `crossTag${collection === 'videos' ? 'V' : 'L'}`, type: 'text', access: { read: probing } }
+      config.fields.push(added)
+      config.flattenedFields.push(added)
+      seen.length = 0
+      const [a, b] = await askedVia(collection, `creator.${added.name}`)
+      expect(seen.length).toBeGreaterThan(0)
+      expect(seen.filter(Boolean)).toEqual([])
+      expect((a as { ok: boolean }).ok).toBe(false)
+      expect(a).toEqual(b)
+    })
+  }
 
   it('a curator’s filter on their own site’s internal field still answers', async () => {
     await payload.create({ collection: 'creators', data: { tenant: 'A', name: 'Made-up India', videosDefault: 'rules', channels: [{ handle: '@made-up-india' }], shows: [{ playlist: 'PLmadeupIndia', name: 'Made-up open show', kind: 'show', display: 'own' }] } as never })

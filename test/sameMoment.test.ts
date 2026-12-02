@@ -126,6 +126,70 @@ describe('two writes to one record at the same moment', () => {
     expect(stored.kind).toBe('care')
   })
 
+  it('the suggested-kind write meets the database’s write conflict (code 112) and answers 409, over REST and the Local API', async () => {
+    // Notes every error the claim's own update threw on the suggested-kind path, which sets the claim to null.
+    const model = (payload.db as unknown as { collections: Record<string, { updateOne: (...a: any[]) => Promise<unknown> }> }).collections.videos! // eslint-disable-line @typescript-eslint/no-explicit-any
+    const original = model.updateOne
+    const thrown: Doc[] = []
+    model.updateOne = function (this: unknown, ...a: any[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
+      const work = original.apply(this, a)
+      if (a[1]?.$set && a[1].$set.claim === null) return Promise.resolve(work).catch((e: Doc) => { thrown.push(e); throw e })
+      return work
+    } as never
+    try {
+      const c = await creator()
+      // Over REST.
+      const v1 = await video(c)
+      const first = armPause(curator)
+      const suggesting = patch(`/videos/${v1}`, { kind: 'vlog' }, curator)
+      await first.atGate
+      expect((await patch(`/videos/${v1}`, { choice: 'show' }, curator2)).status).toBe(200)
+      first.release()
+      const r = await suggesting
+      expect(r.status).toBe(409)
+      expect(r.body.errors[0].message).toMatch(/already decided/)
+      expect(thrown.map((e) => e.code)).toEqual([112])
+      // Over the Local API, which has no error hook to fall back on.
+      const v2 = await video(c)
+      const second = armPause(curator)
+      const local = payload.update({ collection: 'videos', id: v2, data: { kind: 'vlog' } as never, user: curator as never, overrideAccess: false, context: { site: 'A' } }).then(
+        () => ({ ok: true }) as Doc,
+        (e: Doc) => ({ ok: false, status: e.status, name: e.name }) as Doc,
+      )
+      await second.atGate
+      expect((await patch(`/videos/${v2}`, { choice: 'hide' }, curator2)).status).toBe(200)
+      second.release()
+      expect(await local).toEqual({ ok: false, status: 409, name: 'AlreadyDecided' })
+      expect(thrown.map((e) => e.code)).toEqual([112, 112])
+      for (const [id, choice] of [[v1, 'show'], [v2, 'hide']] as const) {
+        const stored = await get('videos', id)
+        expect(stored.choice).toBe(choice)
+        expect(stored.kind).toBe('care')
+        expect(String(stored.claim).split(':')[0]).toBe(curator2.id)
+      }
+    } finally {
+      model.updateOne = original
+    }
+  })
+
+  it('a suggested kind and a decision sent together, 12 times over: each answers 200 or 409, never a 500, and what is stored agrees', async () => {
+    const c = await creator()
+    const seen = new Set<string>()
+    for (let round = 0; round < 12; round++) {
+      const v = await video(c)
+      const [suggested, decided] = await Promise.all([patch(`/videos/${v}`, { kind: 'vlog' }, curator), patch(`/videos/${v}`, { choice: 'show' }, curator2)])
+      seen.add(`${suggested.status}/${decided.status}`)
+      expect([200, 409], `round ${round}`).toContain(suggested.status)
+      expect([200, 409], `round ${round}`).toContain(decided.status)
+      expect(suggested.status === 200 || decided.status === 200, `round ${round}`).toBe(true)
+      const stored = await get('videos', v)
+      expect(stored.kind, `round ${round}`).toBe(suggested.status === 200 ? 'vlog' : 'care')
+      expect(stored.choice ?? null, `round ${round}`).toBe(decided.status === 200 ? 'show' : null)
+      expect(typeof stored.claim === 'string' ? stored.claim.split(':')[0] : null, `round ${round}`).toBe(decided.status === 200 ? curator2.id : null)
+    }
+    expect([...seen].every((x) => ['200/200', '200/409', '409/200'].includes(x))).toBe(true)
+  })
+
   it('only the database’s own write conflict counts', () => {
     expect(isDatabaseWriteConflict({ code: 112 })).toBe(true)
     expect(isDatabaseWriteConflict({ codeName: 'WriteConflict' })).toBe(true)
