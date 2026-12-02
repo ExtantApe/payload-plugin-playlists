@@ -1,4 +1,4 @@
-import type { CollectionConfig, Field, PayloadRequest } from 'payload'
+import type { CollectionConfig, Field, Payload, PayloadRequest } from 'payload'
 
 import type { SafeGet } from './safeFetch.js'
 
@@ -24,6 +24,16 @@ export type ScopeProvider = {
   sitesFor: (req: PayloadRequest, role: 'curate' | 'edit') => Maybe<SiteId[]>
   /** A platform admin: everything, every site. */
   isAdmin: (req: PayloadRequest) => Maybe<boolean>
+  /**
+   * Positions, for a host that has them. Who may do each staff action is set on the admin screen, per site, and each
+   * action can be given to a role (`curate`, `edit`) or to a position. The plugin knows nothing else about positions.
+   */
+  positions?: {
+    /** The position names the screen offers, or a function that lists them. */
+    names: string[] | ((payload: Payload) => Maybe<string[]>)
+    /** The sites where this person holds the position. Anything but an array of ids, or a throw, is none. */
+    sitesFor: (req: PayloadRequest, name: string) => Maybe<SiteId[]>
+  }
 }
 
 /** What the site's classifier says about one video. */
@@ -82,7 +92,7 @@ export type CollectionOverride = (collection: CollectionConfig) => CollectionCon
 
 export type PlaylistsOptions = {
   /** Slugs. `ruleLog` defaults to `playlists-rule-log`; a site with its own rule log passes that slug here. */
-  collections?: { creators?: string; videos?: string; usage?: string; ruleLog?: string }
+  collections?: { creators?: string; videos?: string; usage?: string; ruleLog?: string; permissions?: string }
   overrides?: { creators?: CollectionOverride; videos?: CollectionOverride; usage?: CollectionOverride; ruleLog?: CollectionOverride }
   scope: ScopeProvider
   youtube?: {
@@ -197,7 +207,7 @@ export type PlaylistsOptions = {
 }
 
 export type ResolvedOptions = PlaylistsOptions & {
-  collections: { creators: string; videos: string; usage: string; ruleLog: string }
+  collections: { creators: string; videos: string; usage: string; ruleLog: string; permissions: string }
   kinds: Option[]
   shownKinds: string[]
   topicKinds: string[]

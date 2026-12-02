@@ -117,3 +117,9 @@ Dated decisions for this repo, newest last.
   - **Waiting counts shown kinds.** The new `waitingWhereFor(payload, sites)` builds the Waiting query with them. `waitingWhere(sites, o)` stays synchronous and gives 0.9.0's query, so a host with its own list moves to the new call.
   - **No per-show filter.** It's written up in the plan as an option and not built.
   - **Fail closed:** `allowLive` counts only when exactly `true`; a marker that can't be read refuses title lifting for that creator's suggested videos (a missing one doesn't); a failed start pull keeps the marker.
+- 2026-12-02: **Who may do each staff action is set by each site, on one admin screen** (owner, 2026-12-02), written up in `docs/design/action-permissions.md`. It replaces the first draft, which also had config options and a drift check.
+  - **No opinion on roles or positions.** The plugin offers 19 actions and defaults that are today's rules. Positions count as well as roles, through an optional `scope.positions` the host fills in. The plugin imports no positions plugin.
+  - **The screen is the only place.** One settings record for each site, in `playlists-permissions`, on by default, with nothing set in code, so nothing can drift.
+  - **Fail closed.** A missing, invalid, doubled, site-less or unreadable record is read as the defaults, never as wider access. A record names holders only for its own site.
+  - **Only admins** read or write the settings, which are never grantable. The unit total and digests, moving a record, sync-only fields and duplicating stay closed too.
+  - **Choices made while building:** the one-record rule is a hook and a startup warning, not a unique index, because an index breaks a host that hasn't added the site field yet. The settings have no versions, to avoid another surface. Each action checks only itself, so the README says which ones to give together. Sync now's 403 text changed, because editors are no longer the only holders.

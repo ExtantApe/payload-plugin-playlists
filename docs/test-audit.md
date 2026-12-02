@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-02: who may do each staff action, set per site
+
+**New promises:** each of 19 actions follows the site's settings (defaults are the old rules); someone not named is refused over the Local API, REST and GraphQL; a site's record changes nothing on another site; only admins use the settings; broken settings read as the defaults; admins and the closed things stay closed.
+
+**Covered:** `test/permissions.test.ts` runs every action as staff, curator, a position holder, a member and an admin, on a site with no record, a record granting a position only, and an empty record. It also covers REST routes (review, Sync now, title routes, creator and video CRUD), GraphQL reads and deletes, who may read, add, change or delete the settings (all three APIs, signed out too), one record for each site, refused saves, invalid, doubled, site-less and unreadable records, positions that throw or answer badly, host roles that answer badly, narrow versus full field sets, the review claim with two positions at once, and one settings read for each request. `test/client/permissions.test.tsx` covers the screen. The existing wrapped-hook and query-mark tests still pass, and the field rules now take the mark before their first await.
+
+**Gaps skipped:** a real positions plugin and the screen in a built admin (made-up host answers and jsdom); SQL adapters; Payload's own access internals.
+
 ## 2026-12-02: review follow-ups (replaced field rules across collections, the suggested-kind race)
 
 **New promises:** a field rule put on creators or videos after startup is handed a closed mark for a query on another of the plugin's collections that reaches it through `creator` or `video`, as it already was for a query on its own collection. A suggested kind saved while another curator decides answers 409 "already decided", over REST and the Local API.

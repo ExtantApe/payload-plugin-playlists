@@ -1,10 +1,12 @@
 import { createLocalReq, type CollectionBeforeOperationHook, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { curateSites, editSites, isAdmin } from '../src/access.js'
+import { actionSites, isAdmin } from '../src/access.js'
 import { INTERNAL_RULE_LOG_FIELDS } from '../src/collections.js'
 import { scopedByGuard, withMark } from '../src/mark.js'
 import type { ResolvedOptions } from '../src/types.js'
+const curateSites = (o: ResolvedOptions, r: PayloadRequest) => actionSites(o, r, 'videos.read')
+const editSites = (o: ResolvedOptions, r: PayloadRequest) => actionSites(o, r, 'videos.create')
 import { as, person, startPayload, stopHarness, tokenOf, videoId, type Harness, type Person } from './harness.js'
 
 // Who may read, filter, sort, count and list the values of the rule log, on the log itself, through its creator and

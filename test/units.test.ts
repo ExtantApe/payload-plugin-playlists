@@ -1,7 +1,7 @@
 import type { CollectionConfig, PayloadRequest } from 'payload'
 import { describe, expect, it } from 'vitest'
 
-import { closeMarkAfter, closeMarkOnRead, createAccess, curateAccess, editAccess, exactlyTrue, queryGuard, staffField, readCreators, readVideos } from '../src/access.js'
+import { closeMarkAfter, closeMarkOnRead, createAccess, updateAccess, editAccess, exactlyTrue, queryGuard, staffField, readCreators, readVideos } from '../src/access.js'
 import { queueSitesOf } from '../src/curation.js'
 import { protect, functionsOf } from '../src/protect.js'
 import { playlists, checkOptions, computeShown, dataApi, isDue, isShort, lastSlot, parseFeed, ruleHide, seconds, youtubeImage, channelIdOf, YouTubeError, SYNC_CONTEXT, type PlaylistsOptions } from '../src/index.js'
@@ -30,13 +30,13 @@ describe('gates fail closed', () => {
     it(`exactlyTrue refuses ${label}`, async () => expect(await exactlyTrue(fn)).toBe(false))
     it(`isAdmin answering ${label} grants nothing`, async () => {
       const o = checkOptions(base({ isAdmin: fn as never, sitesFor: () => [] }), config)
-      for (const a of [editAccess(o), curateAccess(o), createAccess(o)]) expect(await run(a)).toBe(false)
+      for (const a of [editAccess(o, 'creators.delete'), updateAccess(o, 'videos.update', 'videos.updateAll'), createAccess(o, 'creators.create')]) expect(await run(a)).toBe(false)
       // Reads fall back to the public view, never everything.
       expect(await run(readVideos(o))).not.toBe(true)
     })
     it(`sitesFor answering ${label} is no role`, async () => {
       const o = checkOptions(base({ sitesFor: fn as never }), config)
-      for (const a of [editAccess(o), curateAccess(o), createAccess(o)]) expect(await run(a)).toBe(false)
+      for (const a of [editAccess(o, 'creators.delete'), updateAccess(o, 'videos.update', 'videos.updateAll'), createAccess(o, 'creators.create')]) expect(await run(a)).toBe(false)
     })
   }
   // A site id is a string or a number, so 1 and "true" are sites; anything else is no site.
@@ -49,7 +49,7 @@ describe('gates fail closed', () => {
   it('exactlyTrue passes only true', async () => expect(await exactlyTrue(() => Promise.resolve(true))).toBe(true))
   it('sitesFor with junk inside the array keeps only site ids', async () => {
     const o = checkOptions(base({ sitesFor: () => [null, {}, '', 'A'] as never }), config)
-    expect(await run(editAccess(o))).toEqual({ tenant: { in: ['A'] } })
+    expect(await run(editAccess(o, 'creators.delete'))).toEqual({ tenant: { in: ['A'] } })
   })
 })
 
@@ -254,7 +254,7 @@ describe('the schedule', () => {
 
 describe('the query guard on its own', () => {
   const internal = { own: ['claim', 'channels.uploads'], related: { creator: ['syncNote'] } }
-  const guardFor = (sites: string[]) => queryGuard(checkOptions(base({ sitesFor: () => sites }), config), internal) as unknown as (a: { args: Record<string, unknown>; operation: string; req: PayloadRequest }) => Promise<Record<string, unknown>>
+  const guardFor = (sites: string[]) => queryGuard(checkOptions(base({ sitesFor: () => sites }), config), internal, 'videos.read') as unknown as (a: { args: Record<string, unknown>; operation: string; req: PayloadRequest }) => Promise<Record<string, unknown>>
   const ask = (sites: string[], args: Record<string, unknown>, operation = 'read') => guardFor(sites)({ args, operation, req: { t: (k: string) => k } as never })
   for (const [label, args] of [
     ['a filter', { where: { claim: { exists: true } } }],
@@ -278,12 +278,12 @@ describe('the query guard on its own', () => {
 })
 
 describe('internal field access on its own', () => {
-  const field = (sites: string[], admin = false) => staffField(checkOptions(base({ sitesFor: () => sites, isAdmin: () => admin }), config)) as unknown as (a: { req: PayloadRequest; doc?: Record<string, unknown> }) => Promise<boolean>
+  const field = (sites: string[], admin = false) => staffField(checkOptions(base({ sitesFor: () => sites, isAdmin: () => admin }), config), 'videos.read') as unknown as (a: { req: PayloadRequest; doc?: Record<string, unknown> }) => Promise<boolean>
   it('without a record (a filter), an admin passes, and someone with a role only on a query the guard kept to their sites', async () => {
     expect(await field([])({ req: { ...req } })).toBe(false)
     expect(await field(['A'])({ req: { ...req } })).toBe(false)
     expect(await field([], true)({ req: { ...req } })).toBe(true)
-    const hook = queryGuard(checkOptions(base({ sitesFor: () => ['A'] }), config), { own: ['claim'] }) as unknown as (a: { args: Record<string, unknown>; collection: unknown; operation: string; req: PayloadRequest }) => Promise<{ req: PayloadRequest }>
+    const hook = queryGuard(checkOptions(base({ sitesFor: () => ['A'] }), config), { own: ['claim'] }, 'videos.read') as unknown as (a: { args: Record<string, unknown>; collection: unknown; operation: string; req: PayloadRequest }) => Promise<{ req: PayloadRequest }>
     // The collection as Payload holds it: the guard last before the operation, the mark's closing hooks first after it.
     const collection = { slug: 'videos', fields: [{ name: 'claim', type: 'text' }, { name: 'title', type: 'text' }, { name: 'tenant', type: 'text' }], hooks: { beforeOperation: [hook], beforeRead: [closeMarkOnRead], afterOperation: [closeMarkAfter] } }
     const guard = (a: { args: Record<string, unknown>; operation: string; req: PayloadRequest }) => hook({ ...a, collection })
