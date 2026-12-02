@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { actionSites } from '../src/access.js'
 import { ACTION_KEYS, ACTIONS, DEFAULT_GRANTS, type Grants, type PlaylistsAction } from '../src/actions.js'
-import { parseGrants } from '../src/permissions.js'
+import { ONE_PER_SITE_MESSAGE } from '../src/collections.js'
+import { parseGrants, readGrants } from '../src/permissions.js'
 import { queueSitesOf } from '../src/curation.js'
 import { reviewVideo, saveTitleRule, showMatches, syncNow, titleMatches } from '../src/index.js'
 import { optionsOf } from '../src/sync.js'
@@ -274,6 +275,65 @@ describe('who may use the settings record', () => {
     const b = (await payload.find({ collection: SLUG as never, where: { tenant: { equals: 'B' } }, overrideAccess: true, depth: 0 })).docs[0] as Doc
     expect(await ok(payload.update({ collection: SLUG as never, id: String(b.id), data: { tenant: 'A' } as never, ...as(admin, 'A') }))).toBe(false)
   })
+  it('six saves for one site at the same moment store one record, and the site keeps what was saved', async () => {
+    const stored = async () => (await payload.find({ collection: SLUG as never, where: { tenant: { equals: 'A' } }, overrideAccess: true, depth: 0, pagination: false })).docs as Doc[]
+    // Over REST, as the admin screen saves.
+    for (let round = 0; round < 4; round++) {
+      await clear()
+      const answers = await Promise.all(Array.from({ length: 6 }, () => h.rest(`/${SLUG}`, { method: 'POST', token: tokens[admin.id], site: 'A', body: { tenant: 'A', grants: everyone([]) } })))
+      const statuses = answers.map((a) => a.status)
+      expect(statuses.filter((x) => x === 201), `round ${round}: ${statuses.join(' ')}`).toHaveLength(1)
+      // The rest are refused: by the hook or the unique index (400), or by the database's write conflict (409).
+      expect(statuses.filter((x) => x !== 201).every((x) => x === 400 || x === 409), `round ${round}: ${statuses.join(' ')}`).toBe(true)
+      for (const a of answers.filter((x) => x.status === 400)) expect(a.body.errors[0].message).toBe(ONE_PER_SITE_MESSAGE)
+      const docs = await stored()
+      expect(docs, `round ${round}`).toHaveLength(1)
+      expect(docs[0]!.siteKey).toBe('A')
+      // The site is still as narrow as it was saved, where six stored records used to read as the defaults.
+      expect(await TRY.syncNow(staffA, 'A'), `round ${round}`).toBe(false)
+      expect(await TRY['creators.read'](curatorA, 'A'), `round ${round}`).toBe(false)
+    }
+    // Over the Local API.
+    for (let round = 0; round < 3; round++) {
+      await clear()
+      const settled = await Promise.allSettled(Array.from({ length: 6 }, () => save('A', everyone([]))))
+      expect(settled.filter((x) => x.status === 'fulfilled'), `local round ${round}`).toHaveLength(1)
+      expect(await stored(), `local round ${round}`).toHaveLength(1)
+      expect(await TRY.syncNow(staffA, 'A'), `local round ${round}`).toBe(false)
+    }
+    // Another site saves at the same moment as this one: both are stored.
+    await clear()
+    const both = await Promise.all(['A', 'B'].map((site) => h.rest(`/${SLUG}`, { method: 'POST', token: tokens[admin.id], site, body: { tenant: site, grants: everyone([]) } })))
+    expect(both.map((x) => x.status)).toEqual([201, 201])
+  })
+  it('the unique site key refuses a second record the count didn’t see, with the same words, and stores nothing', async () => {
+    await clear()
+    // A record that holds site A's key under another site name: the hook's count for site A finds none.
+    await raw().insertOne({ tenant: 'made-up-elsewhere', siteKey: 'A', grants: everyone([]) })
+    const r = await h.rest(`/${SLUG}`, { method: 'POST', token: tokens[admin.id], site: 'A', body: { tenant: 'A', grants: everyone(['edit']) } })
+    expect(r.status).toBe(400)
+    expect(r.body.errors[0].message).toBe(ONE_PER_SITE_MESSAGE)
+    const local = await save('A', everyone(['edit'])).then(() => null, (e: Doc) => e)
+    expect(local?.status).toBe(400)
+    expect(local?.name).toBe('ValidationError')
+    expect((await payload.count({ collection: SLUG as never, overrideAccess: true })).totalDocs).toBe(1)
+    expect((await payload.count({ collection: SLUG as never, where: { tenant: { equals: 'A' } }, overrideAccess: true })).totalDocs).toBe(0)
+  })
+  it('the site key is the plugin’s to write: a sent value is replaced on create and on every change, and a move takes it along', async () => {
+    await clear()
+    const made = (await payload.create({ collection: SLUG as never, data: { tenant: 'A', siteKey: 'B', grants: everyone([]) } as never, ...as(admin, 'A') })) as Doc
+    const read = async () => (await payload.findByID({ collection: SLUG as never, id: String(made.id), overrideAccess: true, depth: 0 })) as Doc
+    expect((await read()).siteKey).toBe('A')
+    await payload.update({ collection: SLUG as never, id: String(made.id), data: { siteKey: 'made-up', grants: everyone(['edit']) } as never, ...as(admin, 'A') })
+    expect((await read()).siteKey).toBe('A')
+    // Site B's key was never taken, so site B can still save its own.
+    expect(await ok(save('B', everyone([])))).toBe(true)
+    await raw().deleteMany({ tenant: 'B' })
+    await payload.update({ collection: SLUG as never, id: String(made.id), data: { tenant: 'B' } as never, ...as(admin, 'A') })
+    expect((await read()).siteKey).toBe('B')
+    expect(await ok(save('B', everyone([])))).toBe(false)
+    expect(await ok(save('A', everyone([])))).toBe(true)
+  })
   it('refuses a record with no site', async () => {
     await clear()
     expect(await ok(payload.create({ collection: SLUG as never, data: { grants: everyone([]) } as never, ...as(admin, 'A') }))).toBe(false)
@@ -306,15 +366,45 @@ describe('anything broken reads as the defaults, never as more', () => {
     await save('A', everyone([]))
     expect(await TRY.syncNow(staffA, 'A')).toBe(false)
   }
-  it('a record that fails validation, stored behind the screen’s back, is read as the defaults for that site only', async () => {
+  it('one unknown key in a record leaves a narrowed site as narrow as it was, for every action', async () => {
     await narrow()
     await save('B', everyone([]))
     await raw().deleteMany({ tenant: 'A' })
-    await raw().insertOne({ tenant: 'A', grants: { syncNow: ['made-up-holder'], 'made.up': [] } })
-    expect(await TRY.syncNow(staffA, 'A')).toBe(true)
-    expect(await TRY.syncNow(curatorA, 'A')).toBe(false)
+    await raw().insertOne({ tenant: 'A', siteKey: 'A', grants: { ...everyone([]), 'made.up': ['curate', 'edit'], 'usage.readTotal': ['edit'] } })
+    for (const a of ACTIONS) {
+      expect(await TRY[a.key](staffA, 'A'), a.key).toBe(false)
+      expect(await TRY[a.key](curatorA, 'A'), a.key).toBe(false)
+    }
+    expect(await TRY.syncNow(admin, 'A')).toBe(true)
     // Site B's own valid record still holds.
     expect(await TRY.syncNow(staffB, 'B')).toBe(false)
+  })
+  it('an unknown key next to a position-only grant keeps the grant: the position holds it and the site’s staff don’t', async () => {
+    await clear()
+    await raw().insertOne({ tenant: 'A', siteKey: 'A', grants: { syncNow: ['position:producer'], 'made.up': ['edit'] } })
+    expect(await TRY.syncNow(producerA, 'A')).toBe(true)
+    expect(await TRY.syncNow(staffA, 'A')).toBe(false)
+    expect(await TRY.syncNow(producerB, 'B')).toBe(false)
+  })
+  it('an action whose entry is malformed goes to admins only, and the record’s other actions keep what it says', async () => {
+    const malformed: unknown[] = [['made-up-holder'], { edit: true }, [null], 'edit', ['edit', 'edit'], ['position:'], Array.from({ length: 61 }, (_, i) => `position:p${i}`), 7, null]
+    for (const entry of malformed) {
+      await clear()
+      await raw().insertOne({ tenant: 'A', siteKey: 'A', grants: { syncNow: entry, 'creators.read': ['position:producer'] } })
+      const label = JSON.stringify(entry)?.slice(0, 40)
+      // Editors hold Sync now by default; with a malformed entry nobody but an admin does.
+      expect(await TRY.syncNow(staffA, 'A'), label).toBe(false)
+      expect(await TRY.syncNow(producerA, 'A'), label).toBe(false)
+      expect(await TRY.syncNow(admin, 'A'), label).toBe(true)
+      // The valid entry beside it is kept as it is.
+      expect(await TRY['creators.read'](producerA, 'A'), label).toBe(true)
+      expect(await TRY['creators.read'](staffA, 'A'), label).toBe(false)
+      // An action the record doesn't name is on its default.
+      expect(await TRY['creators.create'](staffA, 'A'), label).toBe(true)
+      expect(await TRY['creators.create'](curatorA, 'A'), label).toBe(false)
+      // Another site is unchanged.
+      expect(await TRY.syncNow(staffB, 'B'), label).toBe(true)
+    }
   })
   it('two records for one site are read as the defaults for it', async () => {
     await clear()
@@ -327,8 +417,8 @@ describe('anything broken reads as the defaults, never as more', () => {
     await raw().insertOne({ grants: everyone([]) })
     expect(await TRY.syncNow(staffA, 'A')).toBe(true)
   })
-  it('a record whose grants aren’t an object, or hold the wrong types, is the defaults', async () => {
-    for (const grants of ['text', 7, [1], { syncNow: { edit: true } }, { syncNow: [null] }, { __proto__: { syncNow: [] }, syncNow: 'x' }]) {
+  it('a record whose grants aren’t an object at all is the defaults', async () => {
+    for (const grants of ['text', 7, [1], true]) {
       await clear()
       await raw().insertOne({ tenant: 'A', grants })
       expect(await TRY.syncNow(staffA, 'A'), JSON.stringify(grants)).toBe(true)
@@ -456,6 +546,28 @@ describe('what settings can’t change', () => {
   })
 })
 
+describe('the settings read during one query', () => {
+  it('a curator’s filter through a video’s creator reads the settings once, across the copies of the request made for it', async () => {
+    await clear()
+    await save('A', everyone(['curate']))
+    const c = await creator('A', { shows: [{ playlist: 'PLmadeupReadOnce', name: 'Made-up show', kind: 'show', display: 'own' }] })
+    await video('A', c)
+    const original = payload.find.bind(payload)
+    let reads = 0
+    ;(payload as unknown as { find: unknown }).find = (args: { collection: string }) => {
+      if (args.collection === SLUG) reads++
+      return original(args as never)
+    }
+    try {
+      const found = await payload.count({ collection: 'videos', where: { and: [{ locked: { not_equals: true } }, { 'creator.shows.name': { equals: 'Made-up show' } }] }, ...as(curatorA, 'A') })
+      expect(found.totalDocs).toBe(1)
+      expect(reads).toBe(1)
+    } finally {
+      ;(payload as unknown as { find: unknown }).find = original
+    }
+  })
+})
+
 describe('checking a setting', () => {
   it('accepts nothing stored, the defaults and a mix of roles and positions', () => {
     expect(parseGrants(undefined).ok).toBe(true)
@@ -472,6 +584,17 @@ describe('checking a setting', () => {
     expect(parseGrants(JSON.parse('{"__proto__": ["edit"]}')).ok).toBe(false)
     expect(parseGrants({ constructor: ['edit'] }).ok).toBe(false)
     expect(parseGrants(new Map()).ok).toBe(false)
+  })
+  it('reading a stored value skips unknown keys, closes a malformed entry and leaves the rest', () => {
+    const read = readGrants(JSON.parse('{"__proto__": ["edit"], "made.up": ["edit"], "syncNow": ["position:producer"], "creators.read": "edit", "videos.read": []}'))
+    expect(read).toEqual({ ok: true, grants: { syncNow: ['position:producer'], 'creators.read': [], 'videos.read': [] }, skipped: 2, closed: ['creators.read'] })
+    expect(Object.getPrototypeOf((read as { grants: object }).grants)).toBe(Object.prototype)
+    expect(readGrants(undefined)).toEqual({ ok: true, grants: {}, skipped: 0, closed: [] })
+    expect(readGrants(null)).toEqual({ ok: true, grants: {}, skipped: 0, closed: [] })
+    for (const v of ['text', 7, [1], new Map(), true]) expect(readGrants(v)).toEqual({ ok: false })
+    // A save is still all or nothing.
+    expect(parseGrants({ 'made.up': ['edit'], syncNow: ['edit'] }).ok).toBe(false)
+    expect(parseGrants({ syncNow: 'edit' }).ok).toBe(false)
   })
   it('the defaults are the rules from before settings existed', () => {
     expect(DEFAULT_GRANTS['syncNow']).toEqual(['edit'])

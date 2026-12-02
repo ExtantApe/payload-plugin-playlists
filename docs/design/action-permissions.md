@@ -68,7 +68,7 @@ Playlists imports no positions plugin. The host wires its own. Without `scope.po
 A new collection, `playlists-permissions` (the slug is `collections.permissions`), holds one record for each site. The record has the site field the host's multi-tenant plugin adds and one json field, `grants`, shaped `{ [action]: Holder[] }`. An action left out keeps its default. An empty list means admins only.
 
 - **Only admins** can read, create, change or delete it, over every API. It has the same guards as the plugin's other collections.
-- **One record for each site.** A hook refuses a second record for a site, and a record with no site. A unique index would crash a host that hasn't yet added the site field, so the plugin warns at startup when the field is missing.
+- **One record for each site.** A hook refuses a second record for a site, and a record with no site. The hook counts and then writes, so two saves at the same moment could both pass it. Each record therefore also carries `siteKey`, a hidden text field the hook writes on every save (the site as text, or `all` without a site field), with a unique index, and the database refuses the second. The key is the plugin's own field, so the index doesn't depend on the host having added the site field. The plugin still warns at startup when the site field is missing.
 - **Checked on save.** Unknown actions, holders that are neither a role nor `position:<name>`, a position the host doesn't offer, repeated holders, over-long lists and anything that isn't an object are refused with a 400, and nothing is stored.
 - **No versions.** Versions would add a surface to guard. The record is small and an admin can see it.
 
@@ -81,14 +81,15 @@ For one request and one action:
 3. For each holder it asks the host for the person's sites. Only a proper list counts, and a throw is an empty list.
 4. A holder's site counts only when that site's own record (or the default, where the site has none) names that holder for the action.
 
-So one site's record can never widen access on another site. The settings are read once for each request, with access off, and kept for the request and the user, like the plugin's other answers.
+So one site's record can never widen access on another site. The settings are read once for each request, with access off, and kept for the request and the user, like the plugin's other answers. The copies made of a request during one query (the query guard's marked copy, and Payload's own while it checks paths) share those answers.
 
 ## Failing closed
 
-- A record that fails the checks (stored behind the screen's back, for example), a duplicate for one site, or one without a site is read as the defaults for that site, with a warning logged once.
+- A stored record is read entry by entry. A key that isn't an action is skipped and the rest of the record holds. An action whose entry isn't a valid list of holders goes to admins only. An action the record doesn't name keeps its default, which is also how an action added in a later version starts. Each is logged once.
+- A record whose value isn't an object at all, or a duplicate for one site, is read as the defaults for that site, with a warning logged once. A record without a site applies to no site.
 - A settings read that fails gives the defaults for every site.
 - A position answer that isn't a list gives nothing for that holder.
-- The defaults are today's rules, so a broken setting never gives more than the plugin gave before.
+- The defaults are today's rules, so falling back to them never gives more than the plugin gave before. It can give more than a site's own narrower settings did. That is why the fallback is kept to the cases where nothing in the record can be used, and why a second record is refused by an index.
 
 A site that never opens the screen behaves exactly as before.
 

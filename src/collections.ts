@@ -1350,7 +1350,29 @@ const grantsValue =
     return parsed.ok ? true : parsed.problem
   }
 
-/** One record for each site (one in all without a site field): refuses a second. */
+/**
+ * The field on a permissions record that holds its site as text (`all` without a site field). The plugin writes it on
+ * every save and it carries a unique index, so the database itself refuses a second record for a site, also when two
+ * saves arrive at the same moment and neither sees the other.
+ */
+export const PERMISSIONS_SITE_KEY = 'siteKey'
+export const ONE_PER_SITE_MESSAGE = 'This site already has permissions. Open its record and change that.'
+export const ONE_IN_ALL_MESSAGE = 'The permissions already exist. Open the record and change that.'
+
+/** The unique index's refusal, in the same words as the hook's, for a person's REST save. */
+const onePerSiteRefusal =
+  (o: ResolvedOptions): CollectionAfterErrorHook =>
+  ({ error }) => {
+    const e = error as { name?: unknown; data?: { errors?: { path?: unknown }[] } } | null
+    if (e?.name !== 'ValidationError' || !e.data?.errors?.some((x) => x?.path === PERMISSIONS_SITE_KEY)) return
+    return { status: 400, response: { errors: [{ message: o.scope.field ? ONE_PER_SITE_MESSAGE : ONE_IN_ALL_MESSAGE }] } }
+  }
+
+/**
+ * One record for each site (one in all without a site field): refuses a second, and writes the record's site key. The
+ * count gives the plain refusal when the other record is already there; the key's unique index holds for two saves at
+ * the same moment.
+ */
 const onePerSite =
   (o: ResolvedOptions): CollectionBeforeValidateHook =>
   async ({ data, operation, req, originalDoc }) => {
@@ -1358,10 +1380,12 @@ const onePerSite =
     if (!data) return data
     const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
     if (field && (site === undefined || site === null || site === '')) throw new APIError('Choose the site these permissions are for.', 400, undefined, true)
+    // Written here on every save, whatever was sent for it.
+    data[PERMISSIONS_SITE_KEY] = field ? String(idOf(site)) : 'all'
     const moving = operation === 'create' || (field !== undefined && field in data && idOf(data[field]) !== idOf(originalDoc?.[field]))
     if (!moving) return data
     const { totalDocs } = await req.payload.count({ collection: o.collections.permissions as never, where: field ? { [field]: { equals: idOf(site) } } : {}, overrideAccess: true, req })
-    if (totalDocs > 0) throw new APIError(field ? 'This site already has permissions. Open its record and change that.' : 'The permissions already exist. Open the record and change that.', 400, undefined, true)
+    if (totalDocs > 0) throw new APIError(field ? ONE_PER_SITE_MESSAGE : ONE_IN_ALL_MESSAGE, 400, undefined, true)
     return data
   }
 
@@ -1385,10 +1409,11 @@ export function permissionsCollection(o: ResolvedOptions): CollectionConfig {
         validate: grantsValue(o) as never,
         admin: { components: { Field: `${PACKAGE}/rsc#PermissionsField` } },
       },
+      { name: PERMISSIONS_SITE_KEY, type: 'text', unique: true, index: true, admin: { hidden: true, readOnly: true } },
     ],
-    hooks: { beforeValidate: [onePerSite(o)] },
+    hooks: { beforeValidate: [onePerSite(o)], afterError: [onePerSiteRefusal(o)] },
     timestamps: true,
   }
-  return withGuards(base, staffField(o, 'admin'), ['grants'], {}, queryGuard(o, { own: ['grants'] }, 'admin'))
+  return withGuards(base, staffField(o, 'admin'), ['grants', PERMISSIONS_SITE_KEY], {}, queryGuard(o, { own: ['grants', PERMISSIONS_SITE_KEY] }, 'admin'))
 }
 

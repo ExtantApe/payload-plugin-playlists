@@ -50,6 +50,24 @@ type Answers = Map<string, Promise<unknown>>
 type RequestAnswers = { people: WeakMap<object, Answers>; signedOut: Answers }
 const memo = new WeakMap<object, RequestAnswers>()
 
+const ANSWERS = Symbol('playlists.requestAnswers')
+// What a request's answers are kept under: one object for the request and every copy made of it. The query guard's
+// marked copy and the copies Payload makes while it checks a query's paths read this from the request they were made
+// from, so they share its answers and nothing is worked out twice. Who the person is, which sites they hold and what
+// a site's settings say don't depend on the copy. A request that can't take the key keeps answers of its own.
+function answersKey(req: object): object {
+  const holder = req as Record<symbol, unknown>
+  const known = holder[ANSWERS]
+  if (known && typeof known === 'object') return known
+  const key = {}
+  try {
+    holder[ANSWERS] = key
+  } catch {
+    return req
+  }
+  return holder[ANSWERS] === key ? key : req
+}
+
 /** A copy of the request whose user stays `user`, whatever is later set on the request itself. */
 function pinned(req: PayloadRequest, user: unknown): PayloadRequest {
   const copy = isolateObjectProperty(req, 'user')
@@ -70,8 +88,9 @@ export function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadReque
   const user = (req as { user?: unknown }).user
   const own = pinned(req, user)
   if (user !== null && user !== undefined && typeof user !== 'object') return fn(own)
-  let r = memo.get(req)
-  if (!r) memo.set(req, (r = { people: new WeakMap(), signedOut: new Map() }))
+  const root = answersKey(req)
+  let r = memo.get(root)
+  if (!r) memo.set(root, (r = { people: new WeakMap(), signedOut: new Map() }))
   let m: Answers
   let full = key
   if (user) {
