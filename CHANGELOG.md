@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.10.1 candidate)
+## Unreleased
 
 - **Follow-ups from review, no change to what a host sets up.**
   - A field rule swapped in after startup, or a field added to the config then, is handed a closed mark like one set up at build time. The query guard closes every field rule of the collection before it opens a mark, so a replaced rule can't ask another site's records with the open one.
@@ -10,7 +10,12 @@
   - `deleteUnusedCovers` stops at a database write conflict and throws it, and keeps the covers it hadn't deleted on the list, where it used to swallow the conflict and go on with a dead transaction. Other delete errors are still skipped.
   - The write-conflict check on a first decision uses the same helper as the suggested-kind path.
   - Tested: typecheck, the leak check and the full suite (801 passed, 2 skipped without the parity snapshot) on in-memory MongoDB. New tests that fail on the old code: a swapped-in rule and a runtime field handed an open mark (2), `syncDue` leaving the first creator locked (1), a moved creator in `showMatches` (1), the total wait across 20 refused videos (1), and the write conflict in `deleteUnusedCovers` (1). Tests that pass on the old code too and are kept as coverage: a suggested kind against a decision in both orders and by an editor (2), and a write conflict reaching the show-matches route, which already answered 409 (1). Not tested: SQL adapters, a real Payload admin, a live site. A 500 on the suggested-kind path could not be reproduced: that path already takes an atomic claim and answers 409.
-- **Security release: no.** The guard now finds its own hooks behind wrappers. Hats 0.6.0 wraps every hook that isn't its own, which made the guard, `closeMarkOnRead` and `closeMarkAfter` look out of place, so the mark stayed closed and curators' filters on `locked` and other internal fields were refused. New `unwrapHook` follows `Symbol.for('extantape.hook.original')` on a wrapper to the root original, and every identity check on the plugin's hooks (`openFor`, `keepQueryGuardLast`, `keepNoCopy`, `keepShape`) uses it. A wrapper counts as ours only when its root is ours, and any other hook added after the guard, or before the closing hooks, still closes the mark, wrapped or not. The refusals for no role, another site and ordinary users are unchanged.
+
+## 0.10.1 (2026-12-02)
+
+**Security release: no. Host action: none, but upgrade Hats to 0.6.1 or later if you run both.**
+
+- The guard now finds its own hooks behind wrappers. Hats 0.6.0 wraps every hook that isn't its own, which made the guard, `closeMarkOnRead` and `closeMarkAfter` look out of place, so the mark stayed closed and curators' filters on `locked` and other internal fields were refused. New `unwrapHook` follows `Symbol.for('extantape.hook.original')` on a wrapper to the root original, and every identity check on the plugin's hooks (`openFor`, `keepQueryGuardLast`, `keepNoCopy`, `keepShape`) uses it. A wrapper counts as ours only when its root is ours, and any other hook added after the guard, or before the closing hooks, still closes the mark, wrapped or not. The refusals for no role, another site and ordinary users are unchanged.
   - **Trust this adds:** any function that carries `Symbol.for('extantape.hook.original')` is trusted to run only the hook it points at. That trust reaches the slot after the guard and the two closing slots. Setting the key takes code running in the server, which can already do everything the plugin guards against, so no request can use it. A shared registry of hooks would close it and is not built.
   - Tested: unit tests for `unwrapHook` and, on in-memory MongoDB, a curator's filter and sort on `locked` with every hook wrapped (790 tests in all, 788 passing and the 2 snapshot ones skipped), the refusals still in place, and a foreign hook after the guard or before the closing hooks closing the mark while wrapped. The wrapper is a simulation of Hats' (same key and shape), not Hats itself; no run against a real Hats install. Not tested: SQL adapters.
 
