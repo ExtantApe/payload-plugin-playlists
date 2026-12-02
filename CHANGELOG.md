@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-01)
 
 **This isn't a security release, and there's nothing you have to set. It adds `live`, off by default, for sending finished recorded live streams to your classifier as a suggested kind. Every one waits for a curator's yes, one video at a time. A host that builds its own Waiting list with `waitingWhere(sites, o)` should move to `await waitingWhereFor(payload, sites)` (see below).**
 
