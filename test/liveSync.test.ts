@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { reviewVideo, syncCreator, type ClassifyHook, type ClassifyInput } from '../src/index.js'
 import { HELD_FOR_SHOWS, SHOW_PAGES, optionsOf } from '../src/sync.js'
+import { liveStateOf } from '../src/youtube.js'
 import { fakeYoutube, type FakeVideo } from './fakeYoutube.js'
 import { withLive } from './liveHelpers.js'
 import { as, channelId, person, startPayload, stopHarness, videoId, type Harness, type Person } from './harness.js'
@@ -173,6 +174,7 @@ describe('what stays hidden', () => {
       ['junk', 'Made-up junk recap', { liveDetails: { actualStartTime: 'soon', actualEndTime: 'later' } }],
       ['zero', 'Made-up zero recap', { seconds: 0 }],
       ['weird', 'Made-up weird recap', { liveContent: 'weird' }],
+      ['nocontent', 'Made-up nocontent recap', { liveContent: null }],
       ['shown', 'Made-up careans recap', {}],
       ['nodet', 'Made-up nodetail recap', { liveContent: 'live', live: true, liveDetails: null }],
     ]
@@ -187,6 +189,15 @@ describe('what stays hidden', () => {
       if (k === 'shown') expect(d.kind).toBe('care')
     }
     expect(await publicTitles(w)).toEqual([])
+  })
+
+  it('test 5: only an exact none counts as finished; a missing liveBroadcastContent is unknown', () => {
+    const done = { actualStartTime: '2026-11-01T00:00:00Z', actualEndTime: '2026-11-01T01:00:00Z' }
+    const now = Date.parse('2026-12-01T00:00:00Z')
+    expect(liveStateOf('none', done, 600, now)).toBe('finished')
+    expect(liveStateOf(undefined, done, 600, now)).toBe('unknown')
+    expect(liveStateOf(undefined, undefined, 600, now)).toBe('unknown')
+    expect(liveStateOf('none', undefined, 600, now)).toBe('none')
   })
 
   it('test 4: relevant must be exactly true and the kind a live or shown kind; anything else is the rule', async () => {
@@ -234,6 +245,23 @@ describe('what stays hidden', () => {
       await sync(w, 0, { full: true })
       expect((await stored(ok)).hiddenReason).toBe('Suggested: episode')
       for (const v of [missing, empty, wrong]) expect(await stored(v), v).toMatchObject({ hiddenReason: 'Rule: live stream', passedRules: false })
+    })
+  })
+
+  it('test 7: scope all gives a row with only a handle no allowance on the run that finds its ID; the next run can', async () => {
+    await withOpts({ live: { kinds: ['stream'], scope: 'all' } }, async () => {
+      const w = await world({ show: false, data: { channels: [{ handle: '@nostoredid' }] } })
+      yt.addChannel(w.ch, '@nostoredid')
+      const a = up(w, 'a', 'Made-up episode handle', {}, false)
+      const r = await sync(w, 0, { full: true })
+      expect(await stored(a)).toMatchObject({ hiddenReason: 'Rule: live stream', passedRules: false })
+      expect(r.review).toBe(0)
+      expect(((await creatorDoc(w.id)).channels as Doc[])[0]!.channelId).toBe(w.ch)
+      // The stored ID counts from the next run that judges it again, which a changed channel rule makes happen.
+      const c = await creatorDoc(w.id)
+      await payload.update({ collection: 'creators', id: w.id, data: { channels: (c.channels as Doc[]).map((x) => ({ ...x, minMinutes: 1 })) } as never, overrideAccess: true, depth: 0, context: {} })
+      await sync(w, 1)
+      expect((await stored(a)).hiddenReason).toBe('Suggested: episode')
     })
   })
 
@@ -392,6 +420,26 @@ describe('the rule key, the marker and the pull', () => {
     expect((await stored(a)).hiddenReason).toBe('Suggested: stream')
     await withOpts({ live: { kinds: ['stream', 'vlog'], scope: 'shows' } }, () => sync(w, 1, { budget: 0 }))
     expect((await stored(a)).hiddenReason).toBe('Rule: live stream')
+  })
+
+  it('test 13c: a misshapen marker is never cleared without a pull, live off or on, and no budget is needed to pull', async () => {
+    const w = await world()
+    const a = up(w, 'a', 'Made-up episode one')
+    await sync(w, 0, { full: true })
+    expect((await stored(a)).hiddenReason).toBe('Suggested: episode')
+    const base = { ...((await creatorDoc(w.id)).syncState as Doc) }
+    const set = (live: unknown) => payload.update({ collection: 'creators', id: w.id, data: { syncState: { ...base, live } } as never, overrideAccess: true, depth: 0 })
+    for (const bad of [0, '', false, 'garbage', ['x']]) {
+      await set(bad)
+      await withOpts({ live: null }, () => sync(w, 1, { budget: 0 }))
+      expect(await marker(w.id), String(bad)).toEqual(bad)
+      expect((await stored(a)).hiddenReason).toBe('Suggested: episode')
+    }
+    // Live on with the shape wrong (no shows list): everything is pulled first, then the right marker is written.
+    await set({ kinds: ['stream'], scope: 'shows' })
+    await sync(w, 2, { budget: 0 })
+    expect((await stored(a)).hiddenReason).toBe('Rule: live stream')
+    expect(await marker(w.id)).toEqual({ kinds: ['build', 'care', 'episode', 'species-profile', 'stream'], scope: 'shows', shows: [w.pl] })
   })
 
   it('test 13a: a pull that throws keeps the old marker and the next run finishes; a later failure writes the new one', async () => {

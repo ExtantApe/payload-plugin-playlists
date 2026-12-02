@@ -203,9 +203,12 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const allowShows = shows.filter((r) => r.allowLive === true && typeof r.playlist === 'string').map((r) => r.playlist as string)
   const liveNow = live ? { kinds: [...new Set([...live.kinds, ...o.shownKinds])].sort(), scope: live.scope, shows: [...new Set(allowShows)].sort() } : null
   const storedLive = state.live
-  const markerOk = Boolean(storedLive && typeof storedLive === 'object' && !Array.isArray(storedLive))
-  const markerKinds = markerOk && Array.isArray(storedLive!.kinds) && storedLive!.kinds.every((k) => typeof k === 'string') ? storedLive!.kinds : []
-  const markerShows = markerOk && Array.isArray(storedLive!.shows) && storedLive!.shows.every((k) => typeof k === 'string') ? storedLive!.shows : []
+  /** A marker is there when it isn't undefined or null. A there-but-misshapen one is never cleared unless a pull finishes. */
+  const markerGiven = storedLive !== undefined && storedLive !== null
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === 'string')
+  const markerOk = markerGiven && typeof storedLive === 'object' && !Array.isArray(storedLive) && strings(storedLive.kinds) && strings(storedLive.shows) && typeof storedLive.scope === 'string'
+  const markerKinds: string[] = markerOk ? (storedLive!.kinds as string[]) : []
+  const markerShows: string[] = markerOk ? (storedLive!.shows as string[]) : []
   /** True once the start pull has finished, or had nothing to do for a first marker. Only then does the run change the marker. */
   let livePulled = false
   const since = (at?: string | null) => (at ? nowDate.getTime() - new Date(at).getTime() : Infinity)
@@ -373,14 +376,19 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
    * It spends no API units. A pull that throws leaves the old marker to be written back, and the next run does it again.
    */
   const pullLive = async () => {
-    const same = liveNow !== null && markerOk && storedLive!.scope === liveNow.scope && sameSet(markerKinds, liveNow.kinds) && sameSet(markerShows, liveNow.shows) && Array.isArray(storedLive!.kinds) && Array.isArray(storedLive!.shows)
+    const same = liveNow !== null && markerOk && storedLive!.scope === liveNow.scope && sameSet(markerKinds, liveNow.kinds) && sameSet(markerShows, liveNow.shows)
     if (same) return
-    if (!storedLive && !liveNow) return
-    if (!storedLive) {
+    if (!markerGiven && !liveNow) return
+    if (!markerGiven) {
       livePulled = true
       return
     }
-    const everything = !liveNow || storedLive.scope !== liveNow.scope || !sameSet(markerKinds, liveNow.kinds) || !markerOk
+    if (!markerOk && !liveNow) {
+      // Which kinds waited can't be known, so nothing is pulled and the marker stays, which keeps title lifting refused.
+      notes.push('The Live marker couldn’t be read, so it was left as it is.')
+      return
+    }
+    const everything = !liveNow || !markerOk || storedLive!.scope !== liveNow.scope || !sameSet(markerKinds, liveNow.kinds)
     const lost = new Set(liveNow ? markerShows.filter((p) => !liveNow.shows.includes(p)) : [])
     const names = new Set([...markerKinds, ...(live ? [...live.kinds, ...o.shownKinds] : [])].map(suggestedReason))
     for (const d of (await storedOf()).values()) {
@@ -401,6 +409,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     }
     for (const ch of channels) {
       if (budget <= 0) break
+      // The live allowance under scope 'all' uses only a channel ID stored on the row before this run.
+      const storedChannelId = typeof ch.channelId === 'string' ? ch.channelId : ''
       ch.channelId ||= channelIdOf(ch.handle)
       // 1. The channel: its ID (free from a pasted link), and its uploads list (one API call, once).
       if (api && (!ch.channelId || !ch.uploads)) {
@@ -536,7 +546,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       /** Whether a finished recording may pass the live check: from this run's complete read of an allowed show, or from the channel. */
       const allowed = (v: YtVideo): boolean => {
         if (!live) return false
-        if (live.scope === 'all') return typeof v.channelId === 'string' && v.channelId !== '' && typeof ch.channelId === 'string' && ch.channelId !== '' && v.channelId === ch.channelId
+        if (live.scope === 'all') return typeof v.channelId === 'string' && v.channelId !== '' && storedChannelId !== '' && v.channelId === storedChannelId
         return shows.some((r) => {
           if (r.allowLive !== true || typeof r.playlist !== 'string') return false
           const read = showLists.get(r.playlist)
@@ -603,7 +613,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         if (data.ruleShown === true) await writeWithLine(existing, data, data.shownByRule as { pattern: string; rule: string | null })
         else await write(existing, data)
         if (passedRules) report.passed++
-        else if (!hidden) report.review++
+        else if (!hidden && !(recording && !held && !waits)) report.review++
       }
       if (feed) ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
     }

@@ -2,6 +2,17 @@
 
 Newest first.
 
+## 2026-12-01: the Live kind, after review
+
+**Covered:** the sync path for both scopes, an exact-`true` allowance, the marker (kept, rewritten, pulled), the waiting queue and count, title lifting, startup checks and who can set `allowLive` (see the Live entries in the CHANGELOG).
+
+**Gaps added (with the tests):**
+- A marker that can't be read is never cleared without a successful pull, live off or on, and no budget is needed to pull (`test 13c`).
+- Under `scope: 'all'`, a channel row with only a handle gets no allowance on the run that finds its ID, and can on the next (`test 7`). The same test checks that the recording isn't counted for review.
+- A missing `liveBroadcastContent` is unknown, and only an exact `none` is finished (`test 5`, both the sync table and the unit test).
+
+**Gaps skipped (and why):** a real YouTube live stream, premiere or recording still processing (only checkable against YouTube); GraphQL reads of `allowLive` and the SQL adapters (covered by Payload's own projects).
+
 ## 2026-11-29: answers kept to the user they were worked out for, and the sync without its caller's transaction
 
 - **Promises:** a check the plugin remembers (admin, curate sites, edit sites, a site's hidden shows, a related record's site) is worked out entirely for the user it's kept under, and every host callback it calls is handed a request with that user, even if the request is handed to someone else while it runs; the sync in a caller's transaction never goes on, or reports normally, once that transaction is gone: a line that can't be written or is refused, or any write that fails and takes the transaction with it, rolls the transaction back, frees the creator, writes nothing more (no last sync time, no note) and throws `SyncTransactionLost`, the run's last writes included, and a show never stays without its line there; with the caller's transaction still open, the run reports as usual and the caller's commit keeps both; two requests showing the same video at once answer each other's show as Already shown.

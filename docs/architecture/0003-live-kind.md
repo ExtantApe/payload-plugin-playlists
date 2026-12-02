@@ -1,6 +1,6 @@
 # 0003: A live kind for recorded live streams
 
-Status: proposed, 2026-12-01 (K967). Nothing here is built. Revised six times the same day after review; the fifth revision folds in the owner's answers to the four open questions (see Decided, below), and the sixth widens the Waiting queue to live recordings, limits the leftover clause to the marker's kinds, and states that a held recording stays held. The seventh exports the widened Waiting query as `waitingWhereFor` for hosts and leaves `waitingWhere` unchanged.
+Status: built (Live kind, 0.x), 2026-12-01 (K967). Revised six times the same day after review; the fifth revision folds in the owner's answers to the four open questions (see Decided, below), and the sixth widens the Waiting queue to live recordings, limits the leftover clause to the marker's kinds, and states that a held recording stays held. The seventh exports the widened Waiting query as `waitingWhereFor` for hosts and leaves `waitingWhere` unchanged.
 
 **The one rule for a live recording.** A finished live recording is never shown by the sync, the classifier or a title rule. When the classifier calls it a live kind or a shown kind, it waits, hidden, as `Suggested: <kind>` in Waiting until a curator says yes to that one video. Title pattern lifting (`showMatches`, `liftProblem`) skips it. Every other outcome keeps it hidden as `Rule: live stream`. The section "After the classifier" gives the details; nothing else in this design adds a way for a live recording to be shown.
 

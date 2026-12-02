@@ -116,4 +116,4 @@ Dated decisions for this repo, newest last.
   - **A shown-kind answer waits** as `Suggested: <kind>`. It's never shown by itself, and title lifting skips it, kinds named only in the creator's stored marker included.
   - **Waiting counts shown kinds.** The new `waitingWhereFor(payload, sites)` builds the Waiting query with them. `waitingWhere(sites, o)` stays synchronous and gives 0.9.0's query, so a host with its own list moves to the new call.
   - **No per-show filter.** It's written up in the plan as an option and not built.
-  - **Fail closed:** `allowLive` counts only when exactly `true`; a bad or missing marker refuses title lifting for that creator's suggested videos; a failed start pull keeps the marker.
+  - **Fail closed:** `allowLive` counts only when exactly `true`; a marker that can't be read refuses title lifting for that creator's suggested videos (a missing one doesn't); a failed start pull keeps the marker.

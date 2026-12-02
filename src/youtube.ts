@@ -81,7 +81,7 @@ export function playlistCover(thumbnails?: Thumbs): string | null {
  * Anything else that isn't clearly upcoming or live is `unknown`.
  */
 export function liveStateOf(content: string | undefined, details: unknown, duration: number, now: number): LiveState {
-  const c = content ?? 'none'
+  const c = content
   if (c === 'upcoming' || c === 'live') return c
   if (c !== 'none') return 'unknown'
   if (details === undefined || details === null) return 'none'

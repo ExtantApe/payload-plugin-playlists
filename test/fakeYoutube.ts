@@ -12,7 +12,8 @@ export type FakeVideo = {
   /** A finished recording of a live stream: no broadcast content, a start and an end an hour apart. */
   finished?: boolean
   /** Overrides for the live fields YouTube sends: the broadcast content, and the live details (`null` leaves them out). */
-  liveContent?: string
+  /** null leaves `liveBroadcastContent` out of the answer. */
+  liveContent?: string | null
   liveDetails?: unknown
   /** The snippet's channel ID: the channel it was uploaded to unless set; `null` leaves it out. */
   channelId?: string | null
@@ -100,7 +101,7 @@ export function fakeYoutube() {
             description: v.description ?? '',
             publishedAt: v.publishedAt ?? '2026-11-01T00:00:00Z',
             thumbnails: { high: { url: `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg` } },
-            liveBroadcastContent: v.liveContent ?? (v.live ? 'live' : 'none'),
+            ...(v.liveContent === null ? {} : { liveBroadcastContent: v.liveContent ?? (v.live ? 'live' : 'none') }),
             ...((v.channelId === undefined ? uploadedTo.get(v.id) : v.channelId) ? { channelId: v.channelId === undefined ? uploadedTo.get(v.id) : v.channelId } : {}),
           },
           ...(v.liveDetails !== undefined ? (v.liveDetails === null ? {} : { liveStreamingDetails: v.liveDetails }) : v.finished ? { liveStreamingDetails: { actualStartTime: '2026-11-01T00:00:00Z', actualEndTime: '2026-11-01T01:00:00Z' } } : {}),
