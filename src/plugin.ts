@@ -76,6 +76,18 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   if (suggestedKinds.some((k) => shownKinds.includes(k))) fail('`suggestedKinds` can’t name a kind from `shownKinds`. A shown kind passes by the rules, and a suggested kind waits for a curator.')
   const ownTabKinds = [...new Set([...ownTab, ...suggestedKinds])]
   if (featuredKinds.some((k) => ownTabKinds.includes(k))) fail('`featuredKinds` can’t name a kind from `ownTabKinds` or `suggestedKinds`. Those show only in their own tab.')
+  let liveOpt: ResolvedOptions['liveOpt'] = null
+  if (options.live !== undefined) {
+    const l = options.live as unknown
+    if (!l || typeof l !== 'object' || Array.isArray(l)) fail('`live` must be an object such as { kinds: ["stream"] }, or left out.')
+    const { kinds: lk, scope: ls } = l as { kinds?: unknown; scope?: unknown }
+    if (!Array.isArray(lk) || lk.some((k) => typeof k !== 'string')) fail('`live.kinds` must be a list of kind values (strings).')
+    const liveKinds = lk as string[]
+    if (liveKinds.some((k) => !values.has(k) || !suggestedKinds.includes(k))) fail('`live.kinds` must list values from `kinds` that are also in `suggestedKinds`.')
+    if (liveKinds.some((k) => shownKinds.includes(k) || featuredKinds.includes(k))) fail('`live.kinds` can’t name a kind from `shownKinds` or `featuredKinds`.')
+    if ('scope' in (l as object) && ls !== 'shows' && ls !== 'all') fail('`live.scope` must be "shows" or "all", or left out.')
+    if (liveKinds.length) liveOpt = { kinds: [...new Set(liveKinds)], scope: ls === 'all' ? 'all' : 'shows' }
+  }
   if (options.topics !== undefined) {
     const t = options.topics
     if (!t || typeof t.relationTo !== 'string' || !t.relationTo || !isFn(t.resolve)) fail('`topics` needs `relationTo` and `resolve(name, req)`.')
@@ -126,6 +138,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     featuredKinds: [...new Set(featuredKinds)],
     ownTabKinds,
     suggestedKinds: [...new Set(suggestedKinds)],
+    liveOpt,
     curationLevel,
     urgentAt,
     goneMode,

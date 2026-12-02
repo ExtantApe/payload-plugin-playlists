@@ -1,7 +1,7 @@
 export { playlists, checkOptions, DEFAULT_KINDS, DEFAULT_SHOWN_KINDS } from './plugin.js'
 export { exactlyTrue, publicVideoWhere, publicCreatorWhere } from './access.js'
 export { syncCreator, syncDue, SyncTransactionLost, optionsOf, RETRY_WAITS_MS, GONE_TITLE, type SyncReport, type SyncOptions, type CronReport } from './sync.js'
-export { reviewVideo, reviewQueueCount, sendReviewDigest, waitingWhere, AlreadyDecided, type DigestReport } from './curation.js'
+export { reviewVideo, reviewQueueCount, sendReviewDigest, waitingWhere, waitingWhereFor, AlreadyDecided, type DigestReport } from './curation.js'
 export { syncNow } from './syncNow.js'
 export { sweepGoneVideos, type GoneSweepReport } from './gone.js'
 export { computeShown, ruleHide, isShort, isCommentReply, youtubeImage, YOUTUBE_IMAGE_HOSTS, isVideoThumbnail, showCover, isVideoId, channelIdOf, playlistIdOf, RULES_VERSION } from './rules.js'
