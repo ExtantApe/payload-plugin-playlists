@@ -2,6 +2,32 @@
 
 Newest first.
 
+## 2026-12-02: cases a host's own sync suite had, compared with this suite
+
+A host that ran its own sync before moving to the plugin had about 30 cases (or groups) it could no longer run against the plugin. Each was compared with this suite.
+
+**Covered already, so nothing added:** the rules in order and the classifier (`sync`: the rules); include and exclude playlists; picked and rules creators; RSS first with no units for nothing new; gone videos marked, kept and cleared when back (`sync`: re-check); a locked video kept through a sync; a changed rule judging stored videos again; a second run refused while the first holds the lock; the hourly cron picking only what is due; who may read and change videos and creators, and what the public never sees (`access`, `pages`, `personWrites`, `comingSoon`, `shortNames`); a curator's Always show recorded as the choice; which setting wins for a show and which videos each public list holds (`shows`, `pages`); a show's cover stored once, replaced and deleted (`shows`); title patterns, the matches routes, saved rules, who may use them and the rule log (`titleRules`, `ruleLogAccess`, `sameMoment`); Featured and own tabs with suggested kinds (`tabs`); the live kind for recorded streams (`liveSync`, `liveQueue`).
+
+**Gaps added (with the tests, all in `test/siteGaps.test.ts`):**
+- The channel's avatar and first line of description fill an empty creator, and never replace typed values.
+- A rule playlist is stored as its ID with its title.
+- A show row with no name takes the channel's playlist title; a typed name stays.
+- A cover link off YouTube's image hosts is kept out of a found show and dropped when written by hand.
+- A stored cover is fetched again when its media record is gone.
+- A long history comes in slices under a small budget, with no video stored twice.
+- An old video made public later is found only on a full read.
+- A lock older than the lock time doesn't block; the re-check and full-read times are recorded.
+- A curator's Always hide takes a video off and locks it through a later sync.
+- A creator whose sync fails says why, is let go of, and doesn't stop the others in `syncDue`.
+- A title rule turned off or deleted shows no new matches and keeps what it showed; Always hide beats a rule.
+
+**Gaps skipped (and why):**
+- A failed creator still counts as synced for the day, and no time of the last try is kept (skipped test; a design change).
+- A suggested kind is never shown by a title rule at a sync (skipped test; a design question).
+- The Data API client has no time limit of its own (to do); the classifier gets no show name (to do).
+- Cases about one host's own categories, wording, species review, podcast policy, redirects, masquerading and scripts are not the plugin's.
+- Only checkable against YouTube or a live site: real answers, real feeds.
+
 ## 2026-12-02: guard hooks found behind wrappers (K981)
 
 **New promises:** with Hats 0.6.0's wrappers on every hook, a curator's filter and sort on `locked` and other internal fields work; no role, another site's curator and an ordinary user are refused as before; a foreign hook after the guard or before the closing hooks still closes the mark; the guard stays closed on a loop or a chain over 32.
