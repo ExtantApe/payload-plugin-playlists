@@ -1,7 +1,7 @@
 import { APIError, commitTransaction, Forbidden, initTransaction, isolateObjectProperty, killTransaction, NotFound, type Payload, type PayloadRequest } from 'payload'
 
 import { liveKindsOf, markerOf } from './live.js'
-import { curateSites, holds, idOf, isAdmin, siteOf } from './access.js'
+import { actionSites, holds, idOf, isAdmin, siteOf } from './access.js'
 import { liftProblem, TITLE_MATCH, TITLE_RULE_SAVE, type TitleMatchContext, type TitleRuleSave } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
 import { hostReq } from './mark.js'
@@ -35,17 +35,19 @@ type CreatorDoc = { id: string; titleRules?: { id?: string | null; pattern?: str
 
 const bad = (message: string) => new APIError(message, 400, undefined, true)
 
-/** The creator, when the person may curate its site. */
-async function creatorFor(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown): Promise<CreatorDoc> {
-  return (await checkedCreator(o, payload, req, id)).creator
+type TitleRuleAction = 'titleRules.preview' | 'titleRules.show' | 'titleRules.save'
+
+/** The creator, when the person holds `action` on its site. */
+async function creatorFor(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown, action: TitleRuleAction): Promise<CreatorDoc> {
+  return (await checkedCreator(o, payload, req, id, action)).creator
 }
 
 /** The creator, when the person may curate its site, and whether the person is an admin. */
-async function checkedCreator(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown): Promise<{ creator: CreatorDoc; admin: boolean }> {
+async function checkedCreator(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown, action: TitleRuleAction): Promise<{ creator: CreatorDoc; admin: boolean }> {
   if (!o.titleRules.enabled) throw new NotFound(req?.t)
   if (!req?.user) throw new APIError('Sign in first.', 401, undefined, true)
   const admin = await isAdmin(o, req)
-  const sites = admin ? [] : await curateSites(o, req)
+  const sites = admin ? [] : await actionSites(o, req, action)
   if (!admin && !sites.length) throw new Forbidden(req.t)
   const creator = typeof id === 'string' && id && validId(payload, o.collections.creators, id) ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as CreatorDoc | null) : null
   if (!creator) throw new NotFound(req.t)
@@ -102,19 +104,23 @@ const validId = (payload: Payload, slug: string, id: string): boolean => validRe
 /** How long the reason check waits, at most, for the other write's transaction to finish: a few short tries. */
 const HELD_BY_TRIES = 8
 const HELD_BY_WAIT_MS = 25
+/** The most one `showMatches` call spends waiting in all, so many refused videos can't add up to a long answer. */
+export const HELD_BY_TOTAL_MS = 1000
 
 /**
  * Why a video another write decided at the same moment wasn't shown: the person's own other request, or someone else.
  * The other write may still be saving its show and its rule log line, so a video nobody holds yet is read again a few
- * times, briefly, before the answer says it changed.
+ * times, briefly, before the answer says it changed. `spent` is the call's running total of waiting; once it reaches
+ * the cap, a video is read once and answered without waiting.
  */
-async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: string | null): Promise<string> {
+async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: string | null, spent: { ms: number } = { ms: 0 }): Promise<string> {
   for (let i = 0; ; i++) {
     const v = (await payload.findByID({ collection: o.collections.videos, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as { claim?: string | null; choice?: string | null } | null
     const owner = typeof v?.claim === 'string' && v.claim ? v.claim.split(':')[0] : null
     if (owner && owner === me) return v?.choice === 'show' ? 'Already shown.' : 'You already decided on it.'
     if (owner) return 'Another curator holds it.'
-    if (i + 1 >= HELD_BY_TRIES) return 'It changed while saving. Try again.'
+    if (i + 1 >= HELD_BY_TRIES || spent.ms + HELD_BY_WAIT_MS > HELD_BY_TOTAL_MS) return 'It changed while saving. Try again.'
+    spent.ms += HELD_BY_WAIT_MS
     await new Promise((done) => setTimeout(done, HELD_BY_WAIT_MS))
   }
 }
@@ -122,7 +128,7 @@ async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: stri
 /** POST /api/<creators>/:id/title-matches with `{ "pattern": "…" }`. */
 export async function titleMatches(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown }): Promise<TitleMatchPreview> {
   const o = optionsOf(payload)
-  const creator = await creatorFor(o, payload, args.req, args.creator)
+  const creator = await creatorFor(o, payload, args.req, args.creator, 'titleRules.preview')
   const { clean, match } = matcherOf(args.pattern)
   const hidden = await hiddenShowsOf(o, creator, args.req)
   const stored = (await payload.findByID({ collection: o.collections.creators, id: String(creator.id), depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true } as never, req: args.req })) as { syncState?: unknown } | null
@@ -155,7 +161,7 @@ export async function titleMatches(payload: Payload, args: { req: PayloadRequest
 export async function showMatches(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown; ids: unknown; rule?: unknown }): Promise<ShowMatchesResult> {
   const o = optionsOf(payload)
   const { req } = args
-  const creator = await creatorFor(o, payload, req, args.creator)
+  const { creator, admin } = await checkedCreator(o, payload, req, args.creator, 'titleRules.show')
   const { clean, match } = matcherOf(args.pattern)
   if (!Array.isArray(args.ids) || !args.ids.length || args.ids.length > PREVIEW_LIMIT || !args.ids.every((x) => typeof x === 'string' && x.length > 0 && x.length < 100))
     throw bad(`Send the IDs to show: 1 to ${PREVIEW_LIMIT} video IDs.`)
@@ -172,9 +178,10 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
   if (totalDocs !== ids.length) throw bad('Every video must be one of this creator’s. Nothing was shown.')
   const hidden = await hiddenShowsOf(o, creator, req)
   const at = new Date().toISOString()
-  const context: TitleMatchContext = { creator: String(creator.id), site: field ? creator[field] : null, pattern: clean, rule, at, hidden, match }
+  const context: TitleMatchContext = { creator: String(creator.id), site: field ? creator[field] : null, pattern: clean, rule, at, hidden, match, admin }
   const result: ShowMatchesResult = { pattern: clean, shown: 0, refused: [] }
   const me = idOf(req.user)
+  const spent = { ms: 0 }
   for (const id of ids) {
     // The show and its line in the rule log share one transaction of their own: both are saved, or neither is.
     const w = ownWrite(req)
@@ -183,11 +190,13 @@ export async function showMatches(payload: Payload, args: { req: PayloadRequest;
       await payload.update({ collection: o.collections.videos, id, data: { choice: 'show' } as never, overrideAccess: false, user: req.user, req: w, context: { [TITLE_MATCH]: context }, depth: 0 })
     } catch (error) {
       if (mine) await killTransaction(w)
+      // The creator is no longer on the site the person was checked against: the same 404 as a missing creator.
+      if (error instanceof NotFound) throw error
       if (error instanceof NotLiftable) {
         // The same person's other request may have shown it a moment ago.
-        const again = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me)) === 'Already shown.'
+        const again = error.message === 'A person already decided on it.' && (await heldBy(o, payload, id, me, spent)) === 'Already shown.'
         result.refused.push({ id, reason: again ? 'Already shown.' : error.message })
-      } else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me) })
+      } else if (error instanceof AlreadyDecided || isWriteConflict(error)) result.refused.push({ id, reason: await heldBy(o, payload, id, me, spent) })
       else {
         // Writes already made stay made, and the answer says which ones were not.
         payload.logger?.error?.({ err: error, msg: `Playlists: showing a title match failed for video ${id}` })
@@ -243,7 +252,7 @@ function ownWrite(req: PayloadRequest): PayloadRequest {
 export async function saveTitleRule(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown }): Promise<SavedTitleRule> {
   const o = optionsOf(payload)
   const { req } = args
-  const { creator, admin } = await checkedCreator(o, payload, req, args.creator)
+  const { creator, admin } = await checkedCreator(o, payload, req, args.creator, 'titleRules.save')
   const { clean } = matcherOf(args.pattern)
   const key = patternKey(clean)
   for (let attempt = 1; ; attempt++) {
