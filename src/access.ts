@@ -1,6 +1,7 @@
 import { Forbidden, isolateObjectProperty, type Access, type CollectionBeforeOperationHook, type FieldAccess, type Payload, type PayloadRequest, type Where } from 'payload'
 
 import { closeMarkAfter, closeMarkOnRead, closedForHost, hostReq, markOf, READS_MARK, scopedByGuard, userIdentity, withMark } from './mark.js'
+import { unwrapHook } from './unwrapHook.js'
 import { noCopy } from './noCopy.js'
 import { resolvePath, pathContext, segmentsOf } from './queryPaths.js'
 import { shapeGuard } from './shape.js'
@@ -221,6 +222,7 @@ export const nobody: Access = () => false
 
 // ---------------------------------------------------------------- internal fields
 
+export { unwrapHook } from './unwrapHook.js'
 export { closeMarkAfter, closeMarkOnRead, closeScopedMark, scopedByGuard } from './mark.js'
 
 /**
@@ -404,8 +406,9 @@ function openFor(guard: unknown, collection: CollectionLike | undefined, a: Guar
   const no = { open: false, crossed: [] }
   if (!collection || !Array.isArray(collection.fields)) return no
   const before = collection.hooks?.beforeOperation ?? []
-  const at = before.lastIndexOf(guard)
-  const inPlace = at >= 0 && before.slice(at + 1).every((h) => AFTER_GUARD.has(h)) && collection.hooks?.beforeRead?.[0] === closeMarkOnRead && collection.hooks?.afterOperation?.[0] === closeMarkAfter
+  const roots = before.map(unwrapHook)
+  const at = roots.lastIndexOf(guard)
+  const inPlace = at >= 0 && roots.slice(at + 1).every((h) => AFTER_GUARD.has(h)) && unwrapHook(collection.hooks?.beforeRead?.[0]) === closeMarkOnRead && unwrapHook(collection.hooks?.afterOperation?.[0]) === closeMarkAfter
   if (!inPlace) {
     outOfPlace(payload, collection.slug)
     return no
@@ -487,9 +490,9 @@ export function keepQueryGuardLast(payload: Payload, slugs: string[]): void {
     const config = (payload.collections as Record<string, { config: { hooks: HookLists } } | undefined>)[slug]?.config
     if (!config) continue
     const before = config.hooks.beforeOperation ?? []
-    config.hooks.beforeOperation = [...before.filter((h) => !QUERY_GUARDS.has(h as object)), ...before.filter((h) => QUERY_GUARDS.has(h as object))]
-    config.hooks.beforeRead = [closeMarkOnRead, ...(config.hooks.beforeRead ?? []).filter((h) => h !== closeMarkOnRead)]
-    config.hooks.afterOperation = [closeMarkAfter, ...(config.hooks.afterOperation ?? []).filter((h) => h !== closeMarkAfter)]
+    config.hooks.beforeOperation = [...before.filter((h) => !QUERY_GUARDS.has(unwrapHook(h) as object)), ...before.filter((h) => QUERY_GUARDS.has(unwrapHook(h) as object))]
+    config.hooks.beforeRead = [closeMarkOnRead, ...(config.hooks.beforeRead ?? []).filter((h) => unwrapHook(h) !== closeMarkOnRead)]
+    config.hooks.afterOperation = [closeMarkAfter, ...(config.hooks.afterOperation ?? []).filter((h) => unwrapHook(h) !== closeMarkAfter)]
     closeFieldRules(config as unknown as RuleHolder)
   }
   // Blocks shared through `blockReferences` keep their fields in the config's own list.

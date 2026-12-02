@@ -1,5 +1,6 @@
 import { APIError, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type Payload } from 'payload'
 
+import { unwrapHook } from './unwrapHook.js'
 import { shapeGuard, shapeGuardChange } from './shape.js'
 
 /**
@@ -21,7 +22,7 @@ export function keepNoCopy(payload: Payload, slugs: string[]): void {
     const config = (payload.collections as Record<string, { config: { disableDuplicate?: boolean; hooks: { beforeOperation?: CollectionBeforeOperationHook[] } } } | undefined>)[slug]?.config
     if (!config) continue
     config.disableDuplicate = true
-    config.hooks.beforeOperation = [noCopy, ...(config.hooks.beforeOperation ?? []).filter((h) => h !== noCopy), noCopy]
+    config.hooks.beforeOperation = [noCopy, ...(config.hooks.beforeOperation ?? []).filter((h) => unwrapHook(h) !== noCopy), noCopy]
   }
 }
 
@@ -34,7 +35,7 @@ export function keepShape(payload: Payload, slugs: string[]): void {
   for (const slug of slugs) {
     const config = (payload.collections as Record<string, { config: { hooks: { beforeOperation?: CollectionBeforeOperationHook[]; beforeChange?: CollectionBeforeChangeHook[] } } } | undefined>)[slug]?.config
     if (!config) continue
-    config.hooks.beforeOperation = [shapeGuard, ...(config.hooks.beforeOperation ?? []).filter((h) => h !== shapeGuard), shapeGuard]
-    config.hooks.beforeChange = [...(config.hooks.beforeChange ?? []).filter((h) => h !== shapeGuardChange), shapeGuardChange]
+    config.hooks.beforeOperation = [shapeGuard, ...(config.hooks.beforeOperation ?? []).filter((h) => unwrapHook(h) !== shapeGuard), shapeGuard]
+    config.hooks.beforeChange = [...(config.hooks.beforeChange ?? []).filter((h) => unwrapHook(h) !== shapeGuardChange), shapeGuardChange]
   }
 }

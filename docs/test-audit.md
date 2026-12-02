@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-02: guard hooks found behind wrappers (K981)
+
+**New promises:** with Hats 0.6.0's wrappers on every hook, a curator's filter and sort on `locked` and other internal fields work; no role, another site's curator and an ordinary user are refused as before; a foreign hook after the guard or before the closing hooks still closes the mark; the guard stays closed on a loop or a chain over 32.
+
+**Covered:** `test/wrappedHooks.test.ts`: `unwrapHook` unit cases (plain function, several wrappers, a non-function key, a loop, a wrapped foreign hook not counting as ours), and on in-memory MongoDB every hook on creators and videos wrapped, with the refusals and the two foreign-hook cases. The security review ran probes of its own (a foreign hook claiming one of ours, 31 and 40 chained wrappers, hooks kept at the same count after every re-keep, filters and sorts over REST and the Local API for each role, duplicate and `$where` refusals).
+
+**Gaps skipped:** a real run beside Hats (not a dependency here; the wrapper is simulated); SQL adapters (no database code in the change); GraphQL; a throwing symbol getter (host code only, it fails closed).
+
 ## 2026-12-01: the Live kind, after review
 
 **Covered:** the sync path for both scopes, an exact-`true` allowance, the marker (kept, rewritten, pulled), the waiting queue and count, title lifting, startup checks and who can set `allowLive` (see the Live entries in the CHANGELOG).
