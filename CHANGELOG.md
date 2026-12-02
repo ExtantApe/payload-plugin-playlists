@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Tests only: cases a host's own sync suite had, now in the plugin's.** New `test/siteGaps.test.ts` (12 passing, 2 skipped, 2 to do), written after comparing about 30 cases from a host's own sync tests with this suite. Each passing case covers behavior the plugin already had and no test pinned: a channel's avatar and first line of description fill an empty creator and never overwrite typed values; a rule playlist stored as its ID with its title read; a show row with no name taking the channel's playlist title while a typed name stays; a cover link off YouTube's image hosts kept out of a found show and dropped when written by hand; a stored cover fetched again once its media record is gone; a long history read in slices under a small budget with no video stored twice; an old video made public later found only on a full read; a lock older than the lock time not blocking, and the re-check and full-read times recorded; a curator's Always hide taking a video off and locking it through a later sync; a failed creator saying why, being let go of, and not stopping the others in `syncDue`; and title rules turned off or deleted no longer showing new matches while keeping what they showed, with Always hide beating a rule. No change to `src/`.
+  - **Two cases show the plugin acting differently from the host's sync, and are skipped with the reason in the file:** a creator whose sync failed still gets `lastSyncedAt` stamped, so it counts as synced for the day (a host that retries the next hour needs a separate time of the last try); and a suggested kind is never shown by a title rule at a sync, since the title step needs a video that passed the rules. **Two more are `todo`:** the Data API client has no time limit of its own, so a call that never answers holds the run unless the host's `fetch` has one; and the classifier gets no show name with an episode.
+  - Tested: typecheck, build, the leak check and the full suite (800 passed, 4 skipped, 2 to do; 788 passed before) on Payload 3.92 with an in-memory MongoDB and a made-up YouTube. Breaking the avatar fill and the lock's age check by one line each failed their test; both were put back. Not tested: the SQL adapters, a real YouTube, a live site.
+
 ## 0.10.1 (2026-12-02)
 
 **Security release: no. Host action: none, but upgrade Hats to 0.6.1 or later if you run both.**
