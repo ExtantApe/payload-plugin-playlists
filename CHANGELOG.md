@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.10.1 candidate)
+
+- **Security release: no.** The guard now finds its own hooks behind wrappers. Hats 0.6.0 wraps every hook that isn't its own, which made the guard, `closeMarkOnRead` and `closeMarkAfter` look out of place, so the mark stayed closed and curators' filters on `locked` and other internal fields were refused. New `unwrapHook` follows `Symbol.for('extantape.hook.original')` on a wrapper to the root original, and every identity check on the plugin's hooks (`openFor`, `keepQueryGuardLast`, `keepNoCopy`, `keepShape`) uses it. A wrapper counts as ours only when its root is ours, and any other hook added after the guard, or before the closing hooks, still closes the mark, wrapped or not. The refusals for no role, another site and ordinary users are unchanged.
+  - Tested: unit tests for `unwrapHook` and, on in-memory MongoDB, a curator's filter and sort on `locked` with every hook wrapped, the refusals still in place, and a foreign hook after the guard or before the closing hooks closing the mark while wrapped. The wrapper is a simulation of Hats' (same key and shape), not Hats itself; no run against a real Hats install. Not tested: SQL adapters.
+
 ## 0.10.0 (2026-12-01)
 
 **This isn't a security release, and there's nothing you have to set. It adds `live`, off by default, for sending finished recorded live streams to your classifier as a suggested kind. Every one waits for a curator's yes, one video at a time. A host that builds its own Waiting list with `waitingWhere(sites, o)` should move to `await waitingWhereFor(payload, sites)` (see below).**
