@@ -236,6 +236,6 @@ describe('overrides', () => {
   it('can’t turn duplicating on', async () => {
     const on = (c: Doc) => ({ ...c, disableDuplicate: false })
     const built = await playlists({ scope, enabled: () => true, overrides: { creators: on as never, videos: on as never, usage: on as never } })({ collections: [] } as never)
-    expect(built.collections!.map((c) => [c.slug, c.disableDuplicate])).toEqual(SLUGS.map((s) => [s, true]))
+    expect(built.collections!.map((c) => [c.slug, c.disableDuplicate])).toEqual([...SLUGS, 'playlists-permissions'].map((s) => [s, true]))
   })
 })

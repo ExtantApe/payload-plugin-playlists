@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { APIError, Forbidden, isolateObjectProperty, NotFound, slugField, type Access, type CollectionAfterChangeHook, type CollectionAfterErrorHook, type CollectionBeforeChangeHook, type CollectionBeforeValidateHook, type CollectionConfig, type Field, type FieldHook, type CollectionBeforeOperationHook, type CollectionAfterReadHook, type PayloadRequest, type Where } from 'payload'
 import { generateKeyBetween, text as validateText } from 'payload/shared'
 
-import { createAccess, curateAccess, curateSites, editAccess, editSites, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, sitesFor, staffField, staffFieldThrough, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
+import { actionSites, adminOnly, createAccess, editAccess, holds, idOf, isAdmin, nobody, queryGuard, readCreators, rowsListField, readVideos, staffField, staffFieldThrough, updateAccess, closeMarkAfter, closeMarkOnRead, type InternalPaths } from './access.js'
+import { parseGrants, positionNames } from './permissions.js'
 import { AlreadyDecided, CrossSite, NotLiftable, OtherSiteImage } from './errors.js'
 import { siteKey } from './ledger.js'
 import { noCopy } from './noCopy.js'
@@ -169,19 +170,18 @@ const PAYLOAD_SET_KEYS = new Set(['id', '_id', 'updatedAt'])
  * Writes without a person (the site's own Local API calls, the sync) aren't checked here;
  * access already covers people.
  */
-function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => string[], rowFields: Record<string, string[]> = {}): CollectionBeforeChangeHook {
+function siteGuard(o: ResolvedOptions, kind: 'creators' | 'videos', curatorMay: (o: ResolvedOptions) => string[], rowFields: Record<string, string[]> = {}): CollectionBeforeChangeHook {
   return async ({ data, originalDoc, operation, req, context }) => {
     if (!req.user || isSync(context)) return data
     if (await isAdmin(o, req)) return data
     const field = o.scope.field
-    const editSites = await sitesFor(o, req, 'edit')
     if (operation === 'create') {
-      if (!holds(o, editSites, field ? data[field] : null)) throw new Forbidden(req.t)
+      if (!holds(o, await actionSites(o, req, `${kind}.create`), field ? data[field] : null)) throw new Forbidden(req.t)
       return data
     }
     if (field && field in data && !same(data[field], originalDoc?.[field])) throw new Forbidden(req.t)
-    if (!holds(o, editSites, field ? originalDoc?.[field] : null)) {
-      // A curator, not an editor of this site: only the curators' own fields may change.
+    if (!holds(o, await actionSites(o, req, `${kind}.updateAll`), field ? originalDoc?.[field] : null)) {
+      // A holder of the narrow action only, not of the whole one on this site: only the curators' own fields may change.
       const allowed = new Set(curatorMay(o))
       for (const [k, v] of Object.entries(data)) {
         if (allowed.has(k) || PAYLOAD_SET_KEYS.has(k) || k === field) continue
@@ -411,7 +411,7 @@ const showsState =
     const field = o.scope.field
     const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
     if (req.user) {
-      const editor = (await isAdmin(o, req)) || holds(o, await editSites(o, req), site)
+      const editor = (await isAdmin(o, req)) || holds(o, await actionSites(o, req, 'creators.updateAll'), site)
       for (const row of rows) {
         const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
         if (prev && prev.playlist !== row.playlist) {
@@ -710,7 +710,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     labels: { singular: 'Creator', plural: 'Creators' },
     admin: { group, useAsTitle: 'name', defaultColumns: ['name', 'shortName', 'listed', 'comingSoon', 'videosDefault', 'lastSyncedAt'], listSearchableFields: ['name', 'shortName'] },
     // Curators pass the update check for their short list of fields; `siteGuard` refuses a change to any other.
-    access: { read: readCreators(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
+    access: { read: readCreators(o), create: createAccess(o, 'creators.create'), update: updateAccess(o, 'creators.update', 'creators.updateAll'), delete: editAccess(o, 'creators.delete') },
     orderable: true,
     defaultSort: '_order',
     fields: [
@@ -853,7 +853,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     endpoints: [syncNowEndpoint, titleMatchesEndpoint, showMatchesEndpoint, titleRulesEndpoint],
     hooks: {
       beforeValidate: [slugFromName],
-      beforeChange: [titleRuleSave(o), siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, showsState(o), coversOfHidden(o), placeAlphabetically(o)],
+      beforeChange: [titleRuleSave(o), siteGuard(o, 'creators', () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, showsState(o), coversOfHidden(o), placeAlphabetically(o)],
       afterChange: [rejudgeVideos(o), liveUntick(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
@@ -979,7 +979,7 @@ const claimGuard =
     const me = idOf(req.user)
     const ownerOf = (claim: unknown) => (typeof claim === 'string' && claim ? claim.split(':')[0]! : null)
     const owner = ownerOf(originalDoc?.claim)
-    const staff = (await isAdmin(o, req)) || holds(o, await editSites(o, req), o.scope.field ? originalDoc?.[o.scope.field] : null)
+    const staff = (await isAdmin(o, req)) || holds(o, await actionSites(o, req, 'videos.overrideClaim'), o.scope.field ? originalDoc?.[o.scope.field] : null)
     const model = (req.payload.db as unknown as { collections: Record<string, { updateOne?: (f: object, u: object, opts?: object) => Promise<{ modifiedCount: number; matchedCount?: number }> }> }).collections[o.collections.videos]
     if (waits) {
       if (!staff && owner && owner !== me) throw new AlreadyDecided()
@@ -1064,7 +1064,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     slug: o.collections.videos,
     labels: { singular: 'Video', plural: 'Videos' },
     admin: { group, useAsTitle: 'title', defaultColumns: ['title', 'creator', 'kind', 'shown', 'publishedAt'] },
-    access: { read: readVideos(o), create: createAccess(o), update: curateAccess(o), delete: editAccess(o) },
+    access: { read: readVideos(o), create: createAccess(o, 'videos.create'), update: updateAccess(o, 'videos.update', 'videos.updateAll'), delete: editAccess(o, 'videos.delete') },
     defaultSort: '-publishedAt',
     fields: [
       { name: 'title', type: 'text', required: true },
@@ -1146,7 +1146,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
     ],
     endpoints: [reviewEndpoint],
     hooks: {
-      beforeChange: [siteGuard(o, curatorFields), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, kindHides(o), claimGuard(o), curationFromCreator(o), enforceShown],
+      beforeChange: [siteGuard(o, 'videos', curatorFields), sameSiteCreator(o), videoSyncState(o), titleMatchGuard(o), personEdits, kindHides(o), claimGuard(o), curationFromCreator(o), enforceShown],
       afterChange: [refresh(o, 'videos')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'youtubeId'], unique: true }] : [{ fields: ['youtubeId'], unique: true }],
@@ -1158,7 +1158,7 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
 function readRuleLog(o: ResolvedOptions): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    const sites = await curateSites(o, req)
+    const sites = await actionSites(o, req, 'ruleLog.read')
     if (!sites.length) return false
     return o.scope.field ? { [`creator.${o.scope.field}`]: { in: sites } } : true
   }
@@ -1200,7 +1200,7 @@ function usageBase(o: ResolvedOptions): CollectionConfig {
     slug: o.collections.usage,
     labels: { singular: 'YouTube units (day)', plural: 'YouTube units' },
     admin: { group: o.labels?.group ?? 'Playlists', useAsTitle: 'day', defaultColumns: ['day', 'units', 'quotaStopped'] },
-    access: { read: createAccess(o), create: nobody, update: nobody, delete: nobody },
+    access: { read: createAccess(o, 'usage.readOwnSites'), create: nobody, update: nobody, delete: nobody },
     fields: [
       { name: 'day', type: 'text', required: true, unique: true, index: true },
       { name: 'units', type: 'number', defaultValue: 0 },
@@ -1232,7 +1232,7 @@ const hiddenShowsOff =
     const legacy = legacyRowsOf(doc)
     if (!rows.length && !legacy.length) return doc
     if (await isAdmin(o, req)) return doc
-    if (req.user && holds(o, await curateSites(o, req), o.scope.field ? doc[o.scope.field] : null)) return doc
+    if (req.user && holds(o, await actionSites(o, req, 'creators.read'), o.scope.field ? doc[o.scope.field] : null)) return doc
     let showsDisplay = doc.showsDisplay as string | null | undefined
     let full: Row | null = null
     // A read that selected only part of a row, or left out the creator's setting or its shows, is judged on what's stored.
@@ -1272,7 +1272,7 @@ const ownSitesUsage =
   (o: ResolvedOptions): CollectionAfterReadHook =>
   async ({ doc, req }) => {
     if (await isAdmin(o, req)) return doc
-    const mine = new Set((await editSites(o, req)).map((s) => siteKey(s)))
+    const mine = new Set((await actionSites(o, req, 'usage.readOwnSites')).map((s) => siteKey(s)))
     const by = (doc.bySite ?? {}) as Record<string, unknown>
     return { ...doc, bySite: Object.fromEntries(Object.entries(by).filter(([k]) => mine.has(k))) }
   }
@@ -1315,7 +1315,7 @@ const sameMomentConflict: CollectionAfterErrorHook = ({ error, req }) => {
 
 export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  const c = withGuards(creatorsBase(o), staffField(o), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators))
+  const c = withGuards(creatorsBase(o), staffField(o, 'creators.read'), INTERNAL_CREATOR_FIELDS, { channels: [...INTERNAL_CHANNEL_FIELDS, ...(o.topics ? [t.mode, t.titles] : [])], shows: INTERNAL_SHOW_FIELDS }, queryGuard(o, internalPaths(o).creators, 'creators.read'))
   // The lists' own read rule also holds for a query from another collection through a relationship to creators.
   const fields = guardAt(guardFields(c.fields, STAFF_QUERY_LISTS, rowsListField(o)), STAFF_QUERY_ROW_FIELD.split('.'), rowsListField(o))
   return { ...c, fields, hooks: { ...c.hooks, afterRead: [...(c.hooks?.afterRead ?? []), hiddenShowsOff(o)] } }
@@ -1323,13 +1323,13 @@ export function creatorsCollection(o: ResolvedOptions): CollectionConfig {
 
 export function videosCollection(o: ResolvedOptions): CollectionConfig {
   const t = topicNames(o)
-  return withGuards(videosBase(o), staffField(o), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos, 'curate', { creator: o.collections.creators }))
+  return withGuards(videosBase(o), staffField(o, 'videos.read'), [...INTERNAL_VIDEO_FIELDS, ...(o.topics ? [t.names] : [])], {}, queryGuard(o, internalPaths(o).videos, 'videos.read', { creator: o.collections.creators }))
 }
 
 export function ruleLogCollection(o: ResolvedOptions): CollectionConfig {
   // A line has no site field of its own: it is on its creator's site, for its fields and for the query guard alike.
   const read = staffFieldThrough(o, o.collections.ruleLog, 'creator', o.collections.creators)
-  const guard = queryGuard(o, internalPaths(o).ruleLog, 'curate', { creator: o.collections.creators, video: o.collections.videos }, o.scope.field ? `creator.${o.scope.field}` : undefined)
+  const guard = queryGuard(o, internalPaths(o).ruleLog, 'ruleLog.read', { creator: o.collections.creators, video: o.collections.videos }, o.scope.field ? `creator.${o.scope.field}` : undefined)
   return withGuards(ruleLogBase(o), read, INTERNAL_RULE_LOG_FIELDS, {}, guard)
 }
 
@@ -1337,3 +1337,55 @@ export function usageCollection(o: ResolvedOptions): CollectionConfig {
   const c = withGuards(usageBase(o), staffField(o, 'admin'), ['units', 'digests'], {}, queryGuard(o, internalPaths(o).usage, 'admin'))
   return { ...c, hooks: { ...c.hooks, afterRead: [ownSitesUsage(o), ...(c.hooks?.afterRead ?? [])] } }
 }
+
+/** What the permissions collection's `grants` field holds, checked on every save. A broken value is never stored. */
+const grantsValue =
+  (o: ResolvedOptions) =>
+  async (value: unknown, { req }: { req: PayloadRequest }): Promise<string | true> => {
+    const names = req?.payload ? await positionNames(o, req.payload) : []
+    const parsed = parseGrants(value, names)
+    return parsed.ok ? true : parsed.problem
+  }
+
+/** One record for each site (one in all without a site field): refuses a second. */
+const onePerSite =
+  (o: ResolvedOptions): CollectionBeforeValidateHook =>
+  async ({ data, operation, req, originalDoc }) => {
+    const field = o.scope.field
+    if (!data) return data
+    const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
+    if (field && (site === undefined || site === null || site === '')) throw new APIError('Choose the site these permissions are for.', 400, undefined, true)
+    const moving = operation === 'create' || (field !== undefined && field in data && idOf(data[field]) !== idOf(originalDoc?.[field]))
+    if (!moving) return data
+    const { totalDocs } = await req.payload.count({ collection: o.collections.permissions as never, where: field ? { [field]: { equals: idOf(site) } } : {}, overrideAccess: true, req })
+    if (totalDocs > 0) throw new APIError(field ? 'This site already has permissions. Open its record and change that.' : 'The permissions already exist. Open the record and change that.', 400, undefined, true)
+    return data
+  }
+
+/**
+ * Who may do each staff action, one record for each site. Only an admin reads or writes it, through every route; the
+ * plugin reads it itself, with access off. A site that never saves one keeps the plugin's defaults, and a record that is
+ * missing, unreadable or invalid is read as the defaults too, never as more. The admin screen is its only editor.
+ */
+export function permissionsCollection(o: ResolvedOptions): CollectionConfig {
+  const field = o.scope.field
+  const base: CollectionConfig = {
+    slug: o.collections.permissions,
+    labels: { singular: 'Playlists permissions', plural: 'Playlists permissions' },
+    admin: { group: o.labels?.group ?? 'Playlists', useAsTitle: 'updatedAt', defaultColumns: [...(field ? [field] : []), 'updatedAt'], description: 'Who may do each Playlists staff action on a site. One record for each site. Until a site saves one, the plugin’s defaults apply.' },
+    access: { read: adminOnly(o), create: adminOnly(o), update: adminOnly(o), delete: adminOnly(o) },
+    fields: [
+      {
+        name: 'grants',
+        type: 'json',
+        label: 'Who may do what',
+        validate: grantsValue(o) as never,
+        admin: { components: { Field: `${PACKAGE}/rsc#PermissionsField` } },
+      },
+    ],
+    hooks: { beforeValidate: [onePerSite(o)] },
+    timestamps: true,
+  }
+  return withGuards(base, staffField(o, 'admin'), ['grants'], {}, queryGuard(o, { own: ['grants'] }, 'admin'))
+}
+

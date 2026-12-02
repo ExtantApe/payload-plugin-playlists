@@ -1,7 +1,7 @@
 import { APIError, commitTransaction, Forbidden, initTransaction, isolateObjectProperty, killTransaction, NotFound, type Payload, type PayloadRequest } from 'payload'
 
 import { liveKindsOf, markerOf } from './live.js'
-import { curateSites, holds, idOf, isAdmin, siteOf } from './access.js'
+import { actionSites, holds, idOf, isAdmin, siteOf } from './access.js'
 import { liftProblem, TITLE_MATCH, TITLE_RULE_SAVE, type TitleMatchContext, type TitleRuleSave } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
 import { hostReq } from './mark.js'
@@ -35,17 +35,19 @@ type CreatorDoc = { id: string; titleRules?: { id?: string | null; pattern?: str
 
 const bad = (message: string) => new APIError(message, 400, undefined, true)
 
-/** The creator, when the person may curate its site. */
-async function creatorFor(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown): Promise<CreatorDoc> {
-  return (await checkedCreator(o, payload, req, id)).creator
+type TitleRuleAction = 'titleRules.preview' | 'titleRules.show' | 'titleRules.save'
+
+/** The creator, when the person holds `action` on its site. */
+async function creatorFor(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown, action: TitleRuleAction): Promise<CreatorDoc> {
+  return (await checkedCreator(o, payload, req, id, action)).creator
 }
 
 /** The creator, when the person may curate its site, and whether the person is an admin. */
-async function checkedCreator(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown): Promise<{ creator: CreatorDoc; admin: boolean }> {
+async function checkedCreator(o: ResolvedOptions, payload: Payload, req: PayloadRequest, id: unknown, action: TitleRuleAction): Promise<{ creator: CreatorDoc; admin: boolean }> {
   if (!o.titleRules.enabled) throw new NotFound(req?.t)
   if (!req?.user) throw new APIError('Sign in first.', 401, undefined, true)
   const admin = await isAdmin(o, req)
-  const sites = admin ? [] : await curateSites(o, req)
+  const sites = admin ? [] : await actionSites(o, req, action)
   if (!admin && !sites.length) throw new Forbidden(req.t)
   const creator = typeof id === 'string' && id && validId(payload, o.collections.creators, id) ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, req })) as CreatorDoc | null) : null
   if (!creator) throw new NotFound(req.t)
@@ -122,7 +124,7 @@ async function heldBy(o: ResolvedOptions, payload: Payload, id: string, me: stri
 /** POST /api/<creators>/:id/title-matches with `{ "pattern": "…" }`. */
 export async function titleMatches(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown }): Promise<TitleMatchPreview> {
   const o = optionsOf(payload)
-  const creator = await creatorFor(o, payload, args.req, args.creator)
+  const creator = await creatorFor(o, payload, args.req, args.creator, 'titleRules.preview')
   const { clean, match } = matcherOf(args.pattern)
   const hidden = await hiddenShowsOf(o, creator, args.req)
   const stored = (await payload.findByID({ collection: o.collections.creators, id: String(creator.id), depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true } as never, req: args.req })) as { syncState?: unknown } | null
@@ -155,7 +157,7 @@ export async function titleMatches(payload: Payload, args: { req: PayloadRequest
 export async function showMatches(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown; ids: unknown; rule?: unknown }): Promise<ShowMatchesResult> {
   const o = optionsOf(payload)
   const { req } = args
-  const creator = await creatorFor(o, payload, req, args.creator)
+  const creator = await creatorFor(o, payload, req, args.creator, 'titleRules.show')
   const { clean, match } = matcherOf(args.pattern)
   if (!Array.isArray(args.ids) || !args.ids.length || args.ids.length > PREVIEW_LIMIT || !args.ids.every((x) => typeof x === 'string' && x.length > 0 && x.length < 100))
     throw bad(`Send the IDs to show: 1 to ${PREVIEW_LIMIT} video IDs.`)
@@ -243,7 +245,7 @@ function ownWrite(req: PayloadRequest): PayloadRequest {
 export async function saveTitleRule(payload: Payload, args: { req: PayloadRequest; creator: string; pattern: unknown }): Promise<SavedTitleRule> {
   const o = optionsOf(payload)
   const { req } = args
-  const { creator, admin } = await checkedCreator(o, payload, req, args.creator)
+  const { creator, admin } = await checkedCreator(o, payload, req, args.creator, 'titleRules.save')
   const { clean } = matcherOf(args.pattern)
   const key = patternKey(clean)
   for (let attempt = 1; ; attempt++) {

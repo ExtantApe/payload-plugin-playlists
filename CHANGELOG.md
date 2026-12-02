@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: add `playlists-permissions` to your multi-tenant plugin's collections, and optionally pass `scope.positions`.**
+
+- **Each site sets who may do each staff action, on one admin screen.** A new collection, `playlists-permissions` (`collections.permissions`), holds one record for each site, with a json `grants` field `{ [action]: holders }`. There are 19 actions (creators, videos, review, title rules, Sync now, the rule log and the site's unit use). A holder is `curate`, `edit` or `position:<name>`. The defaults are the old rules, so a site that never opens the screen behaves as before. Missing, invalid, doubled, site-less or unreadable settings read as the defaults, never as wider access.
+  - Only admins read or write the settings, over the Local API, REST and GraphQL. A record names holders for its own site only. A hook refuses a second record for a site, and saving checks the actions, holders and positions. The unit total, the digests, moving a record to another site, the sync-only fields and duplicating can't be granted.
+  - New optional `scope.positions` (`names`, `sitesFor`) lets a host offer its own positions. Playlists imports no positions plugin.
+  - New `PermissionsField` (admin, in `/rsc`) and a checkbox screen with sentence labels, a Use the defaults button and the list of what stays with admins.
+  - Sync now's 403 text is now "Sync now isn’t open to you on this site."
+  - The three field rules now take the query mark before their first await, which closes a rare race the new read made visible.
+  - `@payloadcms/ui` is an optional peer dependency, for the screen.
+  - Tested: 879 tests pass, 2 skipped (snapshot ones), on in-memory MongoDB. For all 19 actions, with access checked: the defaults, a grant to a position only (the site's own staff refused, another site unchanged), an empty list as admins only, and REST and GraphQL refusals where routes exist. Also who may use the settings (refusals included), a record that is invalid, doubled or unreadable, positions that throw or answer badly, one settings read for each request, the review claim with positions, and the screen in jsdom with the form hook made up. Not tested: SQL adapters, a real positions plugin (the host's answer is made up), the screen in a real browser or admin build, and an upgrade run against a live site.
+
+
 ## 0.10.1 (2026-12-02)
 
 **Security release: no. Host action: none, but upgrade Hats to 0.6.1 or later if you run both.**
