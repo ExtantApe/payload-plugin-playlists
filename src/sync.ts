@@ -6,7 +6,7 @@ import { deleteUnusedCovers, dropCovers, ownedCovers, storeShowCover } from './c
 import { ledger as makeLedger, type Ledger } from './ledger.js'
 import { FeedError, readFeed, type FeedEntry } from './rss.js'
 import { suggestedReason } from './tabs.js'
-import { channelIdOf, lines, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtubeImage, type ChannelRules } from './rules.js'
+import { channelIdOf, lines, NOT_FINISHED, playlistIdOf, ruleHide, ruleKeyOf, showCover, youtubeImage, type ChannelRules } from './rules.js'
 import { robotsGate } from './robots.js'
 import { safeGet } from './safeFetch.js'
 import { fullDue, isDue, recheckDue, SYNC_LOCK_MS } from './schedule.js'
@@ -83,6 +83,8 @@ type SyncState = {
   removedShows?: string[]
   /** The media IDs this creator's stored covers live in, stored by the sync. Only these are ever deleted. */
   coverMedia?: string[]
+  /** What the last finished start pull judged by: the kinds a recording could wait under, the scope and the allowed shows. */
+  live?: { kinds: string[]; scope: string; shows: string[] }
 }
 /** Podcasts are looked for, and covers looked at, once a day. */
 export const SHOWS_EVERY_MS = 24 * 3_600_000
@@ -92,7 +94,7 @@ const CHANNEL_PLAYLIST_PAGES = 10
 export const SHOW_PAGES = 20
 export { HELD_FOR_SHOWS }
 type Creator = { id: string; name: string; bio?: string | null; avatar?: string | null; channels?: Channel[] | null; shows?: ShowRow[] | null; syncState?: SyncState | null; doNotFeature?: boolean | null; syncingSince?: string | null; [k: string]: unknown }
-type Stored = { id: string; youtubeId: string; locked?: boolean | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null; ruleShown?: boolean | null }
+type Stored = { id: string; youtubeId: string; locked?: boolean | null; choice?: string | null; kind?: string | null; hiddenReason?: string | null; playlists?: string[] | null; ruleKey?: string | null; source?: string | null; unavailable?: boolean | null; unavailableSince?: string | null; title?: string; description?: string | null; thumbnail?: string | null; embeddable?: boolean | null; madeForKids?: boolean | null; ruleShown?: boolean | null }
 
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export const RETRY_WAITS_MS = [2000, 8000]
@@ -196,6 +198,19 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   for (const s of shows) if (typeof s.playlist === 'string') s.playlist = playlistIdOf(s.playlist)
   const state: SyncState = creator.syncState && typeof creator.syncState === 'object' && !Array.isArray(creator.syncState) ? { ...creator.syncState } : {}
   const removedShows = new Set(Array.isArray(state.removedShows) ? state.removedShows : [])
+  const live = o.liveOpt
+  /** The playlists of this creator's shows with `allowLive` ticked: exactly `true` counts. */
+  const allowShows = shows.filter((r) => r.allowLive === true && typeof r.playlist === 'string').map((r) => r.playlist as string)
+  const liveNow = live ? { kinds: [...new Set([...live.kinds, ...o.shownKinds])].sort(), scope: live.scope, shows: [...new Set(allowShows)].sort() } : null
+  const storedLive = state.live
+  /** A marker is there when it isn't undefined or null. A there-but-misshapen one is never cleared unless a pull finishes. */
+  const markerGiven = storedLive !== undefined && storedLive !== null
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((k) => typeof k === 'string')
+  const markerOk = markerGiven && typeof storedLive === 'object' && !Array.isArray(storedLive) && strings(storedLive.kinds) && strings(storedLive.shows) && typeof storedLive.scope === 'string'
+  const markerKinds: string[] = markerOk ? (storedLive!.kinds as string[]) : []
+  const markerShows: string[] = markerOk ? (storedLive!.shows as string[]) : []
+  /** True once the start pull has finished, or had nothing to do for a first marker. Only then does the run change the marker. */
+  let livePulled = false
   const since = (at?: string | null) => (at ? nowDate.getTime() - new Date(at).getTime() : Infinity)
   const forced = Boolean(opts.full || opts.recheck)
   const showsDue = forced || !(since(state.showsAt) < SHOWS_EVERY_MS)
@@ -350,15 +365,53 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
             depth: 0,
             pagination: false,
             overrideAccess: true,
-            select: { youtubeId: true, locked: true, kind: true, hiddenReason: true, playlists: true, ruleKey: true, source: true, unavailable: true, unavailableSince: true, title: true, description: true, thumbnail: true, embeddable: true, madeForKids: true, ruleShown: true } as never,
+            select: { youtubeId: true, locked: true, choice: true, kind: true, hiddenReason: true, playlists: true, ruleKey: true, source: true, unavailable: true, unavailableSince: true, title: true, description: true, thumbnail: true, embeddable: true, madeForKids: true, ruleShown: true } as never,
           })
         ).docs as unknown as Stored[]
       ).map((d) => [String(d.youtubeId), d]),
     )
 
+  /**
+   * Live recordings waiting for a curator are taken out of Waiting when the marker no longer matches what this run uses.
+   * It spends no API units. A pull that throws leaves the old marker to be written back, and the next run does it again.
+   */
+  const pullLive = async () => {
+    const same = liveNow !== null && markerOk && storedLive!.scope === liveNow.scope && sameSet(markerKinds, liveNow.kinds) && sameSet(markerShows, liveNow.shows)
+    if (same) return
+    if (!markerGiven && !liveNow) return
+    if (!markerGiven) {
+      livePulled = true
+      return
+    }
+    if (!markerOk && !liveNow) {
+      // Which kinds waited can't be known, so nothing is pulled and the marker stays, which keeps title lifting refused.
+      notes.push('The Live marker couldn’t be read, so it was left as it is.')
+      return
+    }
+    const everything = !liveNow || !markerOk || storedLive!.scope !== liveNow.scope || !sameSet(markerKinds, liveNow.kinds)
+    const lost = new Set(liveNow ? markerShows.filter((p) => !liveNow.shows.includes(p)) : [])
+    const names = new Set([...markerKinds, ...(live ? [...live.kinds, ...o.shownKinds] : [])].map(suggestedReason))
+    for (const d of (await storedOf()).values()) {
+      // A marker that can't be read doesn't say which kinds waited, so every Suggested recording is pulled.
+      if (d.locked || d.choice || !d.hiddenReason || !(names.has(d.hiddenReason) || (!markerOk && d.hiddenReason.startsWith('Suggested: ')))) continue
+      if (!everything && !(d.playlists ?? []).some((p) => lost.has(p))) continue
+      await write(d, { hiddenReason: 'Rule: live stream', kind: null })
+      report.updated--
+    }
+    livePulled = true
+  }
+
   try {
+    try {
+      await pullLive()
+    } catch (error) {
+      if (callerTx !== null && (error instanceof SyncTransactionLost || !(await stillOpen(payload, req, callerTx)))) throw error
+      notes.push('Live recordings couldn’t all be taken out of Waiting; the next run tries again.')
+    }
     for (const ch of channels) {
       if (budget <= 0) break
+      // The live allowance under scope 'all' uses only a channel ID stored on the row before this run.
+      const storedChannelId = typeof ch.channelId === 'string' ? ch.channelId : ''
       ch.channelId ||= channelIdOf(ch.handle)
       // 1. The channel: its ID (free from a pasted link), and its uploads list (one API call, once).
       if (api && (!ch.channelId || !ch.uploads)) {
@@ -388,12 +441,13 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       const playlistRules = (ch.playlists ?? []).filter((p) => p.rule !== 'show')
       const keywords = lines(ch.excludeKeywords)
       const titles = o.topics ? lines(ch[t.titles] as string | null) : []
-      const ruleKey = ruleKeyOf([ch.minMinutes ?? 0, o.topics ? (ch[t.mode] ?? 'review') : null, playlistRules.map((p) => [playlistIdOf(p.playlist), p.rule]), keywords, titles, o.shownKinds, ...(o.suggestedKinds.length ? [o.suggestedKinds] : [])])
+      const ruleKey = ruleKeyOf([ch.minMinutes ?? 0, o.topics ? (ch[t.mode] ?? 'review') : null, playlistRules.map((p) => [playlistIdOf(p.playlist), p.rule]), keywords, titles, o.shownKinds, ...(o.suggestedKinds.length ? [o.suggestedKinds] : []), ...(live ? [['live', live.kinds, live.scope, ...(live.scope === 'shows' ? [[...new Set(allowShows)].sort()] : [])]] : [])])
       const known = await storedOf()
       const stale = [...known.values()].some((d) => !d.locked && !d.unavailable && d.ruleKey !== ruleKey)
       const feedNew = feed ? feed.filter((e) => !known.has(e.id)) : null
       const held = [...known.values()].some((d) => d.hiddenReason === HELD_FOR_SHOWS)
-      const extra = Boolean(opts.full || opts.recheck || stale || held || (api && !ch.backfillDone))
+      const notFinished = Boolean(live) && [...known.values()].some((d) => !d.locked && !d.unavailable && d.hiddenReason === NOT_FINISHED)
+      const extra = Boolean(opts.full || opts.recheck || stale || held || notFinished || (api && !ch.backfillDone))
       if (feed && !feedNew!.length && !extra) {
         ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
         continue // nothing new: no units spent
@@ -479,23 +533,34 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           ch.backfillToken = next
         }
       }
-      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.source === 'rss' || d.hiddenReason === HELD_FOR_SHOWS || (!d.kind && !d.hiddenReason?.startsWith('Rule')))) wanted.push(id)
+      for (const [id, d] of known) if (!d.locked && !d.unavailable && (d.source === 'rss' || d.hiddenReason === HELD_FOR_SHOWS || (live && d.hiddenReason === NOT_FINISHED) || (!d.kind && !d.hiddenReason?.startsWith('Rule')))) wanted.push(id)
       const ids = [...new Set(wanted)].slice(0, budget)
       budget -= ids.length
       // 5. Details, rules, classification.
       const details: YtVideo[] = []
       for (let i = 0; i < ids.length; i += 50) {
         const batch = ids.slice(i, i + 50)
-        details.push(...(await call(COST.videos, () => api.videos(batch))))
+        details.push(...(await call(COST.videos, () => api.videos(batch, nowDate.getTime()))))
       }
       // A new video is written with its podcast or show, so a hidden show's episode is never public in between.
       if (details.length) await readShows()
-      const toClassify = details.filter((v) => !ruleHide(v, rules) && !known.get(v.id)?.locked)
+      /** Whether a finished recording may pass the live check: from this run's complete read of an allowed show, or from the channel. */
+      const allowed = (v: YtVideo): boolean => {
+        if (!live) return false
+        if (live.scope === 'all') return typeof v.channelId === 'string' && v.channelId !== '' && storedChannelId !== '' && v.channelId === storedChannelId
+        return shows.some((r) => {
+          if (r.allowLive !== true || typeof r.playlist !== 'string') return false
+          const read = showLists.get(r.playlist)
+          return read?.complete === true && read.ids.has(v.id)
+        })
+      }
+      const judged = (v: YtVideo) => ruleHide(v, rules, { on: Boolean(live), allowed: allowed(v) })
+      const toClassify = details.filter((v) => !judged(v) && !known.get(v.id)?.locked)
       let classes = new Map<string, Classified>()
       if (toClassify.length && o.classify) {
         try {
           const got = await o.classify(
-            toClassify.map((v) => ({ key: v.id, title: v.title, description: v.description.slice(0, o.descriptionChars), channel: ch.title ?? ch.handle })),
+            toClassify.map((v) => ({ key: v.id, title: v.title, description: v.description.slice(0, o.descriptionChars), channel: ch.title ?? ch.handle, ...(v.live ? { live: true as const } : {}) })),
             { req },
           )
           if (got instanceof Map) classes = got
@@ -506,12 +571,15 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       for (const v of details) {
         const existing = known.get(v.id)
         if (existing?.locked) continue
-        const hidden = ruleHide(v, rules)
+        const hidden = judged(v)
+        const recording = !hidden && v.live
         const c = classes.get(v.id)
         const valid = c && typeof c.kind === 'string' && o.kinds.some((k) => k.value === c.kind)
         const relevant = Boolean(valid) && c!.relevant !== false
         const held = !hidden && heldBack(v.id, existing)
-        const passedRules = !hidden && !held && relevant && o.shownKinds.includes(c!.kind)
+        const passedRules = !hidden && !held && !recording && relevant && o.shownKinds.includes(c!.kind)
+        // A recording is never shown by the sync: a live kind or a shown kind, with relevant exactly true, waits for a yes.
+        const waits = recording && !held && valid && c!.relevant === true && Boolean(live && (live.kinds.includes(c!.kind) || o.shownKinds.includes(c!.kind)))
         const data: Record<string, unknown> = {
           creator: creatorId,
           channelId: ch.channelId,
@@ -523,12 +591,12 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           thumbnail: youtubeImage(v.thumbnail),
           playlists: [...new Set([...(inPlaylist.get(v.id) ?? []), ...showPart(v.id, existing)])],
           ruleKey,
-          kind: valid ? c!.kind : null,
+          kind: recording ? (waits ? c!.kind : null) : valid ? c!.kind : null,
           embeddable: v.embeddable,
           madeForKids: v.madeForKids,
           source: 'api',
           passedRules,
-          hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : o.suggestedKinds.includes(c!.kind) ? suggestedReason(c!.kind) : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
+          hiddenReason: hidden ?? (held ? HELD_FOR_SHOWS : recording ? (waits ? suggestedReason(c!.kind) : 'Rule: live stream') : valid ? (passedRules ? null : !relevant ? 'Not about the site’s subject' : o.suggestedKinds.includes(c!.kind) ? suggestedReason(c!.kind) : `Type: ${c!.kind}`) : c ? 'The classifier’s answer couldn’t be read' : 'Not classified yet'),
         }
         // 5b. Title rules: a new video that passed the rules but waits under a picked creator is shown when its title
         // matches a rule that's on. A channel rule, the classifier or a person's choice is never overridden here.
@@ -546,7 +614,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
         if (data.ruleShown === true) await writeWithLine(existing, data, data.shownByRule as { pattern: string; rule: string | null })
         else await write(existing, data)
         if (passedRules) report.passed++
-        else if (!hidden) report.review++
+        else if (!hidden && !(recording && !held && !waits)) report.review++
       }
       if (feed) ch.rssSeen = feed[0]?.id ?? ch.rssSeen ?? null
     }
@@ -625,6 +693,10 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   )
   report.note = notes.join(' ')
   const finished = !report.stopped
+  if (livePulled) {
+    if (liveNow) state.live = liveNow
+    else delete state.live
+  }
   await lastly(() => payload.update({
     collection: o.collections.creators,
     id: creatorId,

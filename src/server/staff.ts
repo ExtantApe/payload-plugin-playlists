@@ -2,7 +2,7 @@ import type { PayloadRequest, Where } from 'payload'
 
 import { idOf, publicVideoOnSite, siteOf } from '../access.js'
 import { topicNames } from '../collections.js'
-import { queueSitesOf, sitesWithCreators, waitingWhere } from '../curation.js'
+import { liveListsFor, queueSitesOf, sitesWithCreators, waitingWhere } from '../curation.js'
 import { youtubeImage } from '../ids.js'
 import { hostReq } from '../mark.js'
 import { hiddenPlaylists } from '../shows.js'
@@ -82,11 +82,11 @@ export async function publicNowWhere(o: ResolvedOptions, req: PayloadRequest, si
  *   not locked; channel rules, suggested kinds and picked videos waiting for a yes are left out.
  * - `reviewed`: decided by a person.
  */
-export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[] | null, publicNow?: Where): Where | null {
+export function queueWhere(o: ResolvedOptions, queue: QueueName, sites: SiteId[] | null, publicNow?: Where, lists?: { creator: string; kinds: string[] }[]): Where | null {
   const site: Where[] = o.scope.field && sites !== null ? [{ [o.scope.field]: { in: sites } }] : []
   switch (queue) {
     case 'waiting':
-      return waitingWhere(sites, o)
+      return waitingWhere(sites, o, lists)
     case 'topics':
       return o.topics ? { and: [{ [topicNames(o).state]: { equals: 'review' } }, notDecided, notGone, ...site] } : null
     case 'new':
@@ -135,8 +135,9 @@ export function reviewQueue(req: PayloadRequest, input: { page?: unknown; site?:
     const filters: Where[] = [...(creator ? [{ creator: { equals: creator } }] : []), ...(kind ? [{ kind: { equals: kind } }] : [])]
     // What the public can see now, read once for New's list and its count.
     const publicNow = await publicNowWhere(o, req, who.sites)
+    const lists = await liveListsFor(req.payload, o, who.sites)
     const whereOf = (q: QueueName): Where | null => {
-      const base = queueWhere(o, q, who.sites, publicNow)
+      const base = queueWhere(o, q, who.sites, publicNow, lists)
       return base ? { and: [base, ...filters] } : null
     }
     const where = whereOf(queue)

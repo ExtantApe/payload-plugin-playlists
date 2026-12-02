@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { curateSites, exactlyTrue, holds, idOf, isAdmin } from './access.js'
 import { AlreadyDecided } from './errors.js'
 import { ledger } from './ledger.js'
+import { liveKindsOf, markerOf } from './live.js'
 import { optionsOf } from './sync.js'
 import { suggestedReason } from './tabs.js'
 import type { ResolvedOptions, SiteId } from './types.js'
@@ -47,25 +48,55 @@ export async function reviewVideo(payload: Payload, args: { req: PayloadRequest;
  * a suggested kind (set by the sync or saved by a person). `sites` keeps it to one site, or a list of them; `null` is
  * every site.
  */
-export function waitingWhere(sites: SiteId | SiteId[] | null, o: ResolvedOptions): Where {
+export function waitingWhere(sites: SiteId | SiteId[] | null, o: ResolvedOptions, lists?: { creator: string; kinds: string[] }[]): Where {
   // A suggested kind waits whatever its creator's "Which videos": the sync marked it, and its kind is still a suggested one.
   const suggested: Where[] = o.suggestedKinds.length ? [{ and: [{ kind: { in: o.suggestedKinds } }, { hiddenReason: { in: o.suggestedKinds.map(suggestedReason) } }] }] : []
+  // A creator's live kinds that the site's options don't name (a live setting that was turned off or changed): each
+  // creator's own list, so a recording that waits under it keeps waiting.
+  const extra: Where[] = (lists ?? [])
+    .filter((l) => l.kinds.length)
+    .map((l): Where => ({ and: [{ creator: { equals: l.creator } }, { or: l.kinds.map((k): Where => ({ and: [{ kind: { equals: k } }, { hiddenReason: { equals: suggestedReason(k) } }] })) }] }))
   const and: Where[] = [
     { or: [{ choice: { exists: false } }, { choice: { equals: null } }] },
     { unavailable: { not_equals: true } },
     { shown: { not_equals: true } },
     { 'creator.listed': { equals: true } },
     { 'creator.doNotFeature': { not_equals: true } },
-    { or: [{ and: [{ passedRules: { equals: true } }, { curation: { not_equals: 'rules' } }] }, { source: { equals: 'rss' } }, ...suggested] },
+    { or: [{ and: [{ passedRules: { equals: true } }, { curation: { not_equals: 'rules' } }] }, { source: { equals: 'rss' } }, ...suggested, ...extra] },
   ]
   if (o.scope.field && sites !== null) and.push({ [o.scope.field]: Array.isArray(sites) ? { in: sites } : { equals: sites } })
   return { and }
 }
 
+/**
+ * `waitingWhere` for the same sites, plus each creator's own live kinds: a creator whose sync marker names live kinds
+ * keeps its waiting recordings in the queue, even after the site's live setting changed. Hosts that build their own
+ * Waiting list use this with the same `sites`. A marker that isn't the shape the sync writes adds nothing.
+ */
+export async function waitingWhereFor(payload: Payload, sites: SiteId | SiteId[] | null): Promise<Where> {
+  const o = optionsOf(payload)
+  return waitingWhere(sites, o, await liveListsFor(payload, o, sites))
+}
+
+/** Each creator's live kinds, from its sync marker, for the asked sites. A marker that isn't the shape the sync writes adds nothing. */
+export async function liveListsFor(payload: Payload, o: ResolvedOptions, sites: SiteId | SiteId[] | null): Promise<{ creator: string; kinds: string[] }[]> {
+  const field = o.scope.field
+  const and: Where[] = [{ 'syncState.live': { exists: true } }]
+  if (field && sites !== null) and.push({ [field]: Array.isArray(sites) ? { in: sites } : { equals: sites } })
+  const { docs } = await payload.find({ collection: o.collections.creators, where: { and }, depth: 0, pagination: false, overrideAccess: true, select: { syncState: true } as never })
+  const lists: { creator: string; kinds: string[] }[] = []
+  for (const d of docs as unknown as { id: string | number; syncState?: unknown }[]) {
+    const marker = markerOf(d.syncState)
+    if (marker.kind !== 'ok') continue
+    lists.push({ creator: String(d.id), kinds: liveKindsOf(o, marker) })
+  }
+  return lists
+}
+
 /** Every waiting video of a site, counted by the plugin itself (the digest). Not for a person's request: no access check. */
 export async function countWaiting(payload: Payload, site: SiteId | SiteId[] | null = null): Promise<number> {
   const o = optionsOf(payload)
-  const { totalDocs } = await payload.count({ collection: o.collections.videos, where: waitingWhere(site, o), overrideAccess: true })
+  const { totalDocs } = await payload.count({ collection: o.collections.videos, where: await waitingWhereFor(payload, site), overrideAccess: true })
   return totalDocs
 }
 

@@ -17,8 +17,11 @@ export function channelIdOf(value: string | null | undefined): string | null {
 /** A playlist ID from a link or an ID. */
 export const playlistIdOf = (value: string) => /[?&]list=([\w-]+)/.exec(value)?.[1] ?? value.trim()
 
+/** A video's live state, from YouTube's live fields. `finished` is a recording that has ended and is ready. */
+export type LiveState = 'none' | 'upcoming' | 'live' | 'finished' | 'unknown'
+
 /** What the rules need to know about a video. */
-export type RuleVideo = { id: string; title: string; description: string; duration: number; live: boolean; vertical?: boolean }
+export type RuleVideo = { id: string; title: string; description: string; duration: number; live: boolean; vertical?: boolean; liveState?: LiveState }
 
 /** Shorts: up to 61 seconds, or up to 3 minutes with #shorts (the API has no Shorts flag). */
 export const isShort = (v: Pick<RuleVideo, 'duration' | 'title' | 'description'>) =>
@@ -45,12 +48,19 @@ export type ChannelRules = {
   keywords: string[]
 }
 
+/** The reason on a stream that hasn't finished, while `live` is on. */
+export const NOT_FINISHED = 'Rule: live stream (not finished)'
+
 /**
  * The per-channel rules, in order. Returns why a video is hidden, or null when the rules let it through to the
  * classifier.
  */
-export function ruleHide(v: RuleVideo, r: ChannelRules): string | null {
-  if (v.live) return 'Rule: live stream'
+export function ruleHide(v: RuleVideo, r: ChannelRules, live?: { on: boolean; allowed: boolean }): string | null {
+  if (v.live) {
+    if (live?.on !== true) return 'Rule: live stream'
+    if (v.liveState === 'upcoming' || v.liveState === 'live') return NOT_FINISHED
+    if (!(v.liveState === 'finished' && live.allowed === true)) return 'Rule: live stream'
+  }
   if (isShort(v)) return 'Rule: Short'
   if (v.vertical) return 'Rule: vertical video'
   if (isCommentReply(v)) return 'Rule: comment reply'

@@ -9,6 +9,14 @@ export type FakeVideo = {
   publishedAt?: string
   seconds?: number
   live?: boolean
+  /** A finished recording of a live stream: no broadcast content, a start and an end an hour apart. */
+  finished?: boolean
+  /** Overrides for the live fields YouTube sends: the broadcast content, and the live details (`null` leaves them out). */
+  /** null leaves `liveBroadcastContent` out of the answer. */
+  liveContent?: string | null
+  liveDetails?: unknown
+  /** The snippet's channel ID: the channel it was uploaded to unless set; `null` leaves it out. */
+  channelId?: string | null
   vertical?: boolean
   embeddable?: boolean
   madeForKids?: boolean
@@ -19,6 +27,7 @@ export type FakeChannel = { id: string; handle: string; title: string; uploads: 
 export function fakeYoutube() {
   const channels = new Map<string, FakeChannel>()
   const videos = new Map<string, FakeVideo>()
+  const uploadedTo = new Map<string, string>()
   const playlists = new Map<string, { title: string; ids: string[]; channel?: string; podcast?: boolean; cover?: string }>()
   const calls: { kind: string; url: string }[] = []
   const feedState = { broken: false, status: 200 }
@@ -87,7 +96,15 @@ export function fakeYoutube() {
         .filter((v): v is FakeVideo => Boolean(v && !v.gone))
         .map((v) => ({
           id: v.id,
-          snippet: { title: v.title, description: v.description ?? '', publishedAt: v.publishedAt ?? '2026-11-01T00:00:00Z', thumbnails: { high: { url: `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg` } }, liveBroadcastContent: v.live ? 'live' : 'none' },
+          snippet: {
+            title: v.title,
+            description: v.description ?? '',
+            publishedAt: v.publishedAt ?? '2026-11-01T00:00:00Z',
+            thumbnails: { high: { url: `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg` } },
+            ...(v.liveContent === null ? {} : { liveBroadcastContent: v.liveContent ?? (v.live ? 'live' : 'none') }),
+            ...((v.channelId === undefined ? uploadedTo.get(v.id) : v.channelId) ? { channelId: v.channelId === undefined ? uploadedTo.get(v.id) : v.channelId } : {}),
+          },
+          ...(v.liveDetails !== undefined ? (v.liveDetails === null ? {} : { liveStreamingDetails: v.liveDetails }) : v.finished ? { liveStreamingDetails: { actualStartTime: '2026-11-01T00:00:00Z', actualEndTime: '2026-11-01T01:00:00Z' } } : {}),
           contentDetails: { duration: iso(v.seconds ?? 600) },
           player: v.vertical ? { embedWidth: 225, embedHeight: 400 } : { embedWidth: 400, embedHeight: 225 },
           status: { embeddable: v.embeddable ?? true, madeForKids: v.madeForKids ?? false },
@@ -115,6 +132,7 @@ export function fakeYoutube() {
     /** A new upload, newest first. */
     upload(channel: string, v: FakeVideo) {
       videos.set(v.id, v)
+      uploadedTo.set(v.id, channel)
       channels.get(channel)!.videos.unshift(v.id)
       return v
     },

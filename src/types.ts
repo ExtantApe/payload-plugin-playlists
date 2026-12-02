@@ -42,7 +42,7 @@ export type Classified = {
  * What the classifier is given for each video: titles and descriptions only (the owner, 2026-11-11),
  * with the channel's public name. No thumbnails, no comments, nothing about visitors.
  */
-export type ClassifyInput = { key: string; title: string; description: string; channel: string }
+export type ClassifyInput = { key: string; title: string; description: string; channel: string; /** Sent only for a finished live recording. */ live?: true }
 
 export type ClassifyHook = (videos: ClassifyInput[], ctx: { req: PayloadRequest }) => Promise<Map<string, Classified>>
 
@@ -138,6 +138,13 @@ export type PlaylistsOptions = {
    * from `shownKinds`. Default none.
    */
   suggestedKinds?: string[]
+  /**
+   * Finished recordings of live streams. Left out, every live video stays hidden. With `kinds` (each one of
+   * `suggestedKinds`; empty means off), a finished recording goes to the classifier, and an answer in `kinds` or in
+   * `shownKinds` waits in the review queue for a curator's yes on that one video. `scope` is `'shows'` (default: only
+   * episodes of a show whose row has `allowLive` ticked) or `'all'` (any recording on the creator's channels).
+   */
+  live?: { kinds: string[]; scope?: 'shows' | 'all' }
   topics?: TopicsOption
   classify?: ClassifyHook
   /** How much of each description the classifier gets. Default 700 characters; 0 sends titles only. */
@@ -199,6 +206,8 @@ export type ResolvedOptions = PlaylistsOptions & {
   /** The site's `ownTabKinds` and its `suggestedKinds` together. */
   ownTabKinds: string[]
   suggestedKinds: string[]
+  /** `live`, checked. Null when `live` is left out or has no kinds. */
+  liveOpt: { kinds: string[]; scope: 'shows' | 'all' } | null
   curationLevel: CurationLevel
   urgentAt: number
   goneMode: GoneVideos

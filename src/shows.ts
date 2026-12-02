@@ -23,6 +23,7 @@ export const DEFAULT_SHOWS_DISPLAY: ShowsDisplay = 'own'
 
 type Upload = { url?: unknown; mimeType?: unknown } | string | number | null
 export type ShowRow = {
+  allowLive?: boolean | null
   id?: string
   playlist?: string | null
   name?: string | null

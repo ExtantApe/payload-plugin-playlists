@@ -15,6 +15,7 @@ import { deleteUnusedCovers, dropCovers, ownedCovers } from './covers.js'
 import { displayOf, HELD_FOR_SHOWS, showsOf, siteDisplayOf, validateFeed, type ShowRow } from './shows.js'
 import { suggestedReason } from './tabs.js'
 import { cleanPattern, patternKey, patternProblem } from './titlePattern.js'
+import { liveKindsOf, markerOf } from './live.js'
 import type { ResolvedOptions } from './types.js'
 
 /** Set on the plugin's own writes (the sync, the review claim), so hooks meant for people leave them alone. */
@@ -43,7 +44,7 @@ export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['c
  */
 export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState', 'titleRules']
 /** Inside `shows`: the show's feed and where its stored cover came from. Everything else on a show is public. */
-export const INTERNAL_SHOW_FIELDS = ['feed', 'coverFrom']
+export const INTERNAL_SHOW_FIELDS = ['feed', 'coverFrom', 'allowLive']
 /** Inside `channels`: the rules and the sync's state. `handle`, `title`, `channelId` and `playlists` (the site's pages read the old "own filter" names there) are public. */
 export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'uploads', 'backfillToken', 'backfillDone', 'rssSeen', 'curation']
 export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim', 'ruleShown', 'shownByRule']
@@ -147,6 +148,9 @@ function sameDeep(a: unknown, b: unknown): boolean {
   return x === y
 }
 
+/** A show row's `allowLive` counts only when it is exactly `true`; anything else, and nothing, is the same. */
+const liveNorm = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? { ...(row as Record<string, unknown>), allowLive: (row as Record<string, unknown>).allowLive === true ? true : null } : row)) : rows)
+
 /** Whether two lists have the same rows in the same order, leaving the named fields out of the comparison. */
 function sameRowsBut(a: unknown, b: unknown, fields: string[]): boolean {
   const strip = (rows: unknown) => (Array.isArray(rows) ? rows.map((row) => (row && typeof row === 'object' ? Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([k]) => !fields.includes(k))) : row)) : rows)
@@ -184,7 +188,7 @@ function siteGuard(o: ResolvedOptions, curatorMay: (o: ResolvedOptions) => strin
         // The plugin's own title rule save, built from the stored rows by `titleRuleSave`, and only that write.
         if (k === 'titleRules' && savingTitleRule(context, originalDoc)) continue
         const inRows = rowFields[k]
-        if (inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
+        if (k === 'shows' && inRows ? sameRowsBut(liveNorm(v), liveNorm(originalDoc?.[k]), inRows) : inRows ? sameRowsBut(v, originalDoc?.[k], inRows) : sameDeep(v, originalDoc?.[k])) continue
         throw new Forbidden(req.t)
       }
     }
@@ -341,7 +345,7 @@ export type TitleMatchContext = { creator: string; site: unknown; pattern: strin
  * hide), a person's edit, a gone video, one only the feed has seen, an episode of a hidden podcast or show, or a video
  * waiting to find out whether it's one.
  */
-export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: Pick<TitleMatchContext, 'creator' | 'site' | 'match' | 'hidden'>): string | null {
+export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: Pick<TitleMatchContext, 'creator' | 'site' | 'match' | 'hidden'> & { liveKinds?: string[] | 'all' }): string | null {
   if (idOf(v.creator) !== m.creator || (o.scope.field && idOf(v[o.scope.field]) !== idOf(m.site))) return 'Not a video of this creator.'
   if (v.unavailable === true) return 'Gone from YouTube.'
   if (v.choice === 'show' || v.choice === 'hide') return 'A person already decided on it.'
@@ -349,6 +353,7 @@ export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: P
   if (v.shown === true) return 'Already shown.'
   if (typeof v.hiddenReason === 'string' && v.hiddenReason.startsWith('Rule')) return 'A channel rule hides it.'
   if (v.hiddenReason === HELD_FOR_SHOWS) return 'It may be an episode of a hidden podcast or show.'
+  if (typeof v.hiddenReason === 'string' && v.hiddenReason.startsWith('Suggested: ') && (m.liveKinds === 'all' || (Array.isArray(m.liveKinds) && m.liveKinds.some((k) => v.hiddenReason === suggestedReason(k))))) return 'A live recording needs a yes one at a time.'
   if (!Array.isArray(m.hidden)) return 'Its podcasts and shows couldn’t be checked.'
   if (Array.isArray(v.playlists) && v.playlists.some((p) => m.hidden.includes(String(p)))) return 'Its podcast or show is hidden.'
   if (v.source !== 'api') return 'Not checked by the channel rules yet.'
@@ -363,11 +368,13 @@ export function liftProblem(o: ResolvedOptions, v: Record<string, unknown>, m: P
  */
 const titleMatchGuard =
   (o: ResolvedOptions): CollectionBeforeChangeHook =>
-  ({ data, originalDoc, operation, context }) => {
+  async ({ data, originalDoc, operation, context, req }) => {
     const m = (context as Record<string, unknown> | undefined)?.[TITLE_MATCH] as TitleMatchContext | undefined
     if (!m) return data
     if (operation !== 'update' || !originalDoc) throw new NotLiftable('Not a video of this creator.')
-    const problem = liftProblem(o, originalDoc, m)
+    const creator = (await req.payload.findByID({ collection: o.collections.creators, id: m.creator, depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true } as never, req })) as { syncState?: unknown } | null
+    const marker = markerOf(creator?.syncState)
+    const problem = liftProblem(o, originalDoc, { ...m, liveKinds: marker.kind === 'bad' ? 'all' : liveKindsOf(o, marker) })
     if (problem) throw new NotLiftable(problem)
     data.shownByRule = { pattern: m.pattern, rule: m.rule, at: m.at }
     return data
@@ -391,8 +398,16 @@ const showsState =
     if (!Array.isArray(data.shows)) return data
     const rows = rowsOf(data.shows)
     for (const row of rows) if (typeof row.playlist === 'string') row.playlist = playlistIdOf(row.playlist)
-    if (isSync(context)) return data
     const stored = rowsOf(originalDoc?.shows)
+    if (isSync(context)) {
+      // The sync never turns a show's live setting on or off: it keeps what's stored.
+      for (const row of rows) {
+        const prev = row.id ? stored.find((r) => String(r.id) === String(row.id)) : undefined
+        if (prev && prev.allowLive !== undefined && prev.allowLive !== null) row.allowLive = prev.allowLive
+        else delete row.allowLive
+      }
+      return data
+    }
     const field = o.scope.field
     const site = field ? (field in data ? data[field] : originalDoc?.[field]) : null
     if (req.user) {
@@ -403,7 +418,7 @@ const showsState =
           for (const f of [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS, 'logo']) delete row[f]
           continue
         }
-        keepStored(row, prev, editor ? SYNC_SHOW_FIELDS : [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS])
+        keepStored(row, prev, editor ? SYNC_SHOW_FIELDS : [...SYNC_SHOW_FIELDS, ...EDITOR_SHOW_FIELDS, 'allowLive'])
       }
       const kept = new Set(rows.map((r) => r.playlist))
       const removed = stored.filter((r) => r.detected === true && typeof r.playlist === 'string' && !kept.has(r.playlist)).map((r) => r.playlist as string)
@@ -546,6 +561,41 @@ const rejudgeVideos =
     }
     for (const [curation, ids] of groups)
       await req.payload.update({ collection: o.collections.videos, where: { id: { in: ids } }, data: { curation } as never, overrideAccess: true, depth: 0, req: ownContext(req), context: syncContext })
+    return doc
+  }
+
+/**
+ * Unticking a show's live setting takes its recordings out of Waiting in the save's own transaction: every video of the
+ * creator in that show that waits as a live recording goes back to the live-stream rule.
+ */
+const liveUntick =
+  (o: ResolvedOptions): CollectionAfterChangeHook =>
+  async ({ doc, previousDoc, operation, req }) => {
+    if (operation !== 'update') return doc
+    // Only a row that is still there, with the same playlist, and no longer ticked: a removed or repointed row waits for the next sync.
+    const now = rowsOf(doc?.shows)
+    const off = rowsOf(previousDoc?.shows)
+      .filter((r) => r.allowLive === true && typeof r.playlist === 'string')
+      .filter((r) => now.some((x) => x.playlist === r.playlist && (r.id === undefined || x.id === undefined || x.id === r.id) && x.allowLive !== true) && !now.some((x) => x.playlist === r.playlist && x.allowLive === true))
+      .map((r) => r.playlist as string)
+    if (!off.length) return doc
+    const marker = markerOf((doc as Record<string, unknown>)?.syncState ?? (previousDoc as Record<string, unknown> | undefined)?.syncState)
+    const stored = marker.kind === 'none' ? markerOf((previousDoc as Record<string, unknown> | undefined)?.syncState) : marker
+    const kinds = liveKindsOf(o, stored)
+    if (!kinds.length) return doc
+    const reasons = kinds.map((k) => suggestedReason(k))
+    const field = o.scope.field
+    const where: Where = {
+      and: [
+        { creator: { equals: doc.id } },
+        ...(field ? [{ [field]: { equals: idOf(doc[field]) } }] : []),
+        { playlists: { in: off } },
+        { hiddenReason: { in: reasons } },
+        { locked: { not_equals: true } },
+        { or: [{ choice: { exists: false } }, { choice: { equals: null } }] },
+      ],
+    }
+    await req.payload.update({ collection: o.collections.videos, where, data: { hiddenReason: 'Rule: live stream', kind: null, ruleKey: null } as never, overrideAccess: true, depth: 0, req: ownContext(req), context: syncContext })
     return doc
   }
 
@@ -758,6 +808,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
             ],
           },
           ...showMediaFields,
+          { name: 'allowLive', label: 'Allow live recordings', type: 'checkbox', admin: { description: 'Finished recordings of live streams in this show may go to the classifier and wait in Review for a yes, one video at a time. Does nothing unless the site turns live recordings on.' } },
           { name: 'comingSoon', label: 'Coming soon', type: 'checkbox', defaultValue: false, admin: { description: 'For an entry of its own with no videos showing yet: it’s listed and marked Coming soon. The mark drops by itself once a video shows.' } },
         ],
       },
@@ -803,7 +854,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
     hooks: {
       beforeValidate: [slugFromName],
       beforeChange: [titleRuleSave(o), siteGuard(o, () => CREATOR_CURATOR_FIELDS, CREATOR_CURATOR_ROW_FIELDS), channelIdsFromLinks, creatorSyncState, stampTitleRules, showsState(o), coversOfHidden(o), placeAlphabetically(o)],
-      afterChange: [rejudgeVideos(o), refresh(o, 'creators')],
+      afterChange: [rejudgeVideos(o), liveUntick(o), refresh(o, 'creators')],
     },
     indexes: o.scope.field ? [{ fields: [o.scope.field, 'slug'], unique: true }] : [],
     timestamps: true,

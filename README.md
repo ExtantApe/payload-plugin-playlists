@@ -7,7 +7,7 @@ Playlists for Payload: a curated list of YouTube creators for your site, with ru
 ## What it does
 
 - Two collections, `creators` and `videos`, with the slugs and field names the feature had in the site it was moved out of, so a site that had it built in can switch without a database migration. A third, `playlists-usage`, counts API units a day, and a fourth, `playlists-rule-log`, keeps a line for each video a title pattern or rule showed.
-- Each creator has one or more YouTube channels, each with its own rules. In order: live streams, Shorts (up to 61 seconds, or up to 3 minutes with `#shorts`), vertical videos and comment replies are hidden; then videos under the channel's minimum length; then excluded playlists; then videos outside an "include only" playlist; then excluded keywords. What's left goes to your classifier, and only your `shownKinds` pass.
+- Each creator has one or more YouTube channels, each with its own rules. In order: live streams (unless `live` is on and the stream has finished, see Live recordings below), Shorts (up to 61 seconds, or up to 3 minutes with `#shorts`), vertical videos and comment replies are hidden; then videos under the channel's minimum length; then excluded playlists; then videos outside an "include only" playlist; then excluded keywords. What's left goes to your classifier, and only your `shownKinds` pass.
 - A creator's "Which videos" is `rules` (videos that pass show on their own) or `picked` (nothing shows until a curator says "Always show"). New creators start at `picked`, so a new creator's videos wait for a curator's yes; a curator can switch a trusted creator to `rules`. A stored creator with no value counts as `picked`. A curator's choice on a video wins over everything.
 - The channel's public feed is read first. If it shows nothing new and nothing else is due, a check costs no API units. New videos cost 1 unit per 50 for their details. `search.list` (100 units) is never used.
 - Without an API key it still works from the feed alone: new videos are cataloged for review and never shown by the rules, because the feed has no duration or live flag to check.
@@ -157,6 +157,7 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `featuredKinds` | none | The kinds on the grid's first tab, which the pages then call Featured. Left out or empty, the first tab is every video a visitor may see except the own-tab kinds. Values from `kinds`, and none from `ownTabKinds` or `suggestedKinds`, or startup stops. |
 | `ownTabKinds` | none | Kinds that show only in a tab of their own, never on the first tab. Values from `kinds`. |
 | `suggestedKinds` | none | Kinds the sync only suggests. A video of one stays hidden and waits in the review queue, whatever its creator's "Which videos", until a curator says Always show. Each gets a tab of its own. Values from `kinds`, and none from `shownKinds`, or startup stops. Adding one re-judges stored videos on the next sync. |
+| `live` | none: every live video stays hidden | `{ kinds, scope? }`. Finished recordings of live streams go to your classifier. See Live recordings below. |
 | `topics` | none | Topic pages (`relationTo`, the site's field names, `resolve(name, req)`) |
 | `classify` | none: nothing shows by the rules | `(videos, { req })`, each `{ key, title, description, channel }` |
 | `classifyDescriptionChars` | 700 | How much of each description the classifier gets; 0 sends titles only |
@@ -170,6 +171,20 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `overrides` | none | `creators`, `videos`, `usage`, `ruleLog`: `(collection) => collection` |
 | `collections` | `creators`, `videos`, `playlists-usage`, `playlists-rule-log` | Slugs. `ruleLog` is the rule log's; a site that already keeps one passes its own slug |
 | `titleRules.enabled` | `true` | `false` turns off the three title routes and the sync's title step (they answer 404); stored rules stay |
+
+## Live recordings
+
+Left out, `live` changes nothing: every live video stays hidden, as before. With `live: { kinds: ['stream'], scope: 'shows' }` (each kind must also be in `suggestedKinds`), a finished recording of a live stream goes to your classifier with `live: true` on its input. If the classifier answers one of `live.kinds` or one of `shownKinds`, the recording waits in the review queue as `Suggested: <kind>`, hidden, for a curator's yes on that one video. Nothing is shown by itself. Any other answer, `relevant` anything but `true`, or a classifier error leaves it hidden.
+
+- **`scope: 'shows'`** (the default): a recording passes only when it's an episode of a show whose row has `allowLive` ticked. Only a site's editors and admins can tick it. A curator's write that changes it is refused with a 403.
+- **`scope: 'all'`**: any finished recording on the creator's own channels passes.
+- **Finished** means YouTube says the broadcast is over, both start and end times are there and sensible, and the duration is above 0. Upcoming and running streams stay hidden as `Rule: live stream (not finished)`, and the sync asks about them again on each run (1 unit per 50 videos) so a stream that ends gets judged. A recording still processing stays hidden.
+- Title patterns never lift a live recording, or anything waiting under a live kind or a shown kind. Each one needs a yes on its own video.
+- Recordings waiting under a shown kind count in the Waiting queue, the dashboard count and the digest.
+- **Hosts that build their own Waiting list:** use `await waitingWhereFor(payload, sites)`. `waitingWhere(sites, o)` still gives 0.9.0's query, which leaves out recordings waiting under a shown kind, so a list built from it comes up short of the count.
+- Turning `live` off changes the rule key. Unlocked recordings go back to hidden as the sync reaches them, and the ones waiting leave the queue at the start of the next sync. A curator's choices stay.
+
+Limits: the live fields haven't been checked against a real YouTube stream. A finished premiere counts as a recording, because YouTube's API doesn't tell the two apart reliably. A show with more than `SHOW_PAGES * 50` = 1000 episodes can't use `allowLive`, because its list can't be read in full.
 
 ## Commands
 

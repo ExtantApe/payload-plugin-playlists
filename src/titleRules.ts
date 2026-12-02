@@ -1,5 +1,6 @@
 import { APIError, commitTransaction, Forbidden, initTransaction, isolateObjectProperty, killTransaction, NotFound, type Payload, type PayloadRequest } from 'payload'
 
+import { liveKindsOf, markerOf } from './live.js'
 import { curateSites, holds, idOf, isAdmin, siteOf } from './access.js'
 import { liftProblem, TITLE_MATCH, TITLE_RULE_SAVE, type TitleMatchContext, type TitleRuleSave } from './collections.js'
 import { AlreadyDecided, NotLiftable } from './errors.js'
@@ -124,7 +125,9 @@ export async function titleMatches(payload: Payload, args: { req: PayloadRequest
   const creator = await creatorFor(o, payload, args.req, args.creator)
   const { clean, match } = matcherOf(args.pattern)
   const hidden = await hiddenShowsOf(o, creator, args.req)
-  const m = { creator: String(creator.id), site: o.scope.field ? creator[o.scope.field] : null, match, hidden }
+  const stored = (await payload.findByID({ collection: o.collections.creators, id: String(creator.id), depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true } as never, req: args.req })) as { syncState?: unknown } | null
+  const marker = markerOf(stored?.syncState)
+  const m = { creator: String(creator.id), site: o.scope.field ? creator[o.scope.field] : null, match, hidden, liveKinds: marker.kind === 'bad' ? ('all' as const) : liveKindsOf(o, marker) }
   let held = 0
   const open: Candidate[] = []
   for (const v of await hiddenVideos(o, payload, creator, args.req)) {
