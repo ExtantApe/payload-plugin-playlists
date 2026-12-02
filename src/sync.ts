@@ -846,7 +846,15 @@ export async function syncDue(payload: Payload, opts: { now?: Date; budgetMs?: n
       continue
     }
     const full = fullDue(now, c.lastFullSyncAt)
-    const r = await syncCreator(payload, String(c.id), { now, full, recheck: full || recheckDue(now, c.lastRecheckAt), req: opts.req })
+    let r: SyncReport
+    try {
+      r = await syncCreator(payload, String(c.id), { now, full, recheck: full || recheckDue(now, c.lastRecheckAt), req: opts.req })
+    } catch (error) {
+      // The caller's transaction is gone, and with it the unlock of every creator this call already finished in it.
+      // Each took its lock outside the transaction, so each is freed here rather than left until the lock goes stale.
+      if (error instanceof SyncTransactionLost) for (const done of out.reports) if (!done.skipped) await unlock(payload, o, done.creator, now)
+      throw error
+    }
     out.reports.push(r)
     if (r.skipped === 'busy') out.busy++
     else if (r.skipped) out.skipped++
