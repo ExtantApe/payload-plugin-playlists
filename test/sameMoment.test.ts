@@ -95,6 +95,37 @@ describe('two writes to one record at the same moment', () => {
     expect(String(stored.claim).split(':')[0]).toBe(curator2.id)
   })
 
+  it('a suggested kind that commits first beats a choice paused in its transaction: the choice answers 409 and the suggestion stands', async () => {
+    const c = await creator()
+    const v = await video(c)
+    const { atGate, release } = armPause(curator2)
+    const deciding = patch(`/videos/${v}`, { choice: 'show' }, curator2)
+    await atGate
+    expect((await patch(`/videos/${v}`, { kind: 'vlog' }, curator)).status).toBe(200)
+    release()
+    const r = await deciding
+    expect(r.status).toBe(409)
+    expect(r.body.errors[0].message).toMatch(/already decided/)
+    const stored = await get('videos', v)
+    expect(stored.kind).toBe('vlog')
+    expect(stored.choice ?? null).toBe(null)
+  })
+
+  it('an editor’s suggested kind saved while a curator decides answers 409, and the decision stands', async () => {
+    const c = await creator()
+    const v = await video(c)
+    const { atGate, release } = armPause(editor)
+    const suggesting = patch(`/videos/${v}`, { kind: 'vlog' }, editor)
+    await atGate
+    expect((await patch(`/videos/${v}`, { choice: 'show' }, curator2)).status).toBe(200)
+    release()
+    const r = await suggesting
+    expect(r.status).toBe(409)
+    const stored = await get('videos', v)
+    expect(stored.choice).toBe('show')
+    expect(stored.kind).toBe('care')
+  })
+
   it('only the database’s own write conflict counts', () => {
     expect(isDatabaseWriteConflict({ code: 112 })).toBe(true)
     expect(isDatabaseWriteConflict({ codeName: 'WriteConflict' })).toBe(true)
