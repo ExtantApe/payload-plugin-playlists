@@ -392,7 +392,8 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     const lost = new Set(liveNow ? markerShows.filter((p) => !liveNow.shows.includes(p)) : [])
     const names = new Set([...markerKinds, ...(live ? [...live.kinds, ...o.shownKinds] : [])].map(suggestedReason))
     for (const d of (await storedOf()).values()) {
-      if (d.locked || d.choice || !d.hiddenReason || !names.has(d.hiddenReason)) continue
+      // A marker that can't be read doesn't say which kinds waited, so every Suggested recording is pulled.
+      if (d.locked || d.choice || !d.hiddenReason || !(names.has(d.hiddenReason) || (!markerOk && d.hiddenReason.startsWith('Suggested: ')))) continue
       if (!everything && !(d.playlists ?? []).some((p) => lost.has(p))) continue
       await write(d, { hiddenReason: 'Rule: live stream', kind: null })
       report.updated--

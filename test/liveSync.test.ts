@@ -442,6 +442,17 @@ describe('the rule key, the marker and the pull', () => {
     expect(await marker(w.id)).toEqual({ kinds: ['build', 'care', 'episode', 'species-profile', 'stream'], scope: 'shows', shows: [w.pl] })
   })
 
+  it('test 13d: a marker with readable kinds but no shows or scope still pulls what waited under an old kind that is no longer asked for', async () => {
+    const w = await world()
+    const a = up(w, 'a', 'Made-up stream one')
+    await sync(w, 0, { full: true })
+    expect((await stored(a)).hiddenReason).toBe('Suggested: stream')
+    const base = { ...((await creatorDoc(w.id)).syncState as Doc) }
+    await payload.update({ collection: 'creators', id: w.id, data: { syncState: { ...base, live: { kinds: ['stream'] } } } as never, overrideAccess: true, depth: 0 })
+    await withOpts({ live: { kinds: ['vlog'], scope: 'shows' } }, () => sync(w, 1, { budget: 0 }))
+    expect((await stored(a)).hiddenReason).toBe('Rule: live stream')
+  })
+
   it('test 13a: a pull that throws keeps the old marker and the next run finishes; a later failure writes the new one', async () => {
     const w = await world()
     const ids = ['a', 'b', 'c'].map((k) => up(w, k, `Made-up episode ${k}`))
