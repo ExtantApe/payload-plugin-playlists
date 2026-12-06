@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-06)
 
 **Security release: no. Host action: add `playlists-permissions` to your multi-tenant plugin's collections, and optionally pass `scope.positions`.**
 
