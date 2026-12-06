@@ -96,11 +96,13 @@ function warnOnce(payload: Payload | undefined, id: string, why: string): void {
 }
 
 type Settings = Map<string, Grants>
+/** Settings whose read failed: no site's holders are known, so only admins may do any action. */
+const unreadable = new WeakSet<object>()
 
 /**
  * Every site's saved settings, read once per request with access off (see `readGrants` for a record with a bad
  * entry). A site falls back to the defaults when its record's value isn't an object, when it has two records, or when
- * the read fails (every site); a record with no site applies to none. The defaults are the plugin's original rules, so
+ * a record with no site applies to none. The defaults are the plugin's original rules, so
  * these never give more than the plugin gave before settings existed. They can give more than a site's own narrower
  * settings did, which is why a record is read entry by entry and a second record is refused by a unique index.
  */
@@ -115,7 +117,8 @@ async function settingsOf(o: ResolvedOptions, req: PayloadRequest): Promise<Sett
       const found = await payload.find({ collection: o.collections.permissions as never, depth: 0, pagination: false, overrideAccess: true, select: { grants: true, ...(field ? { [field]: true } : {}) } as never, req: hostReq(r) })
       docs = found.docs as unknown as Record<string, unknown>[]
     } catch {
-      warnOnce(payload, 'read', 'couldn’t be read, so every site uses the default rules')
+      warnOnce(payload, 'read', 'couldn’t be read, so only admins may do any action until it can')
+      unreadable.add(out)
       return out
     }
     const dropped = new Set<string>()
@@ -163,7 +166,7 @@ const holderSites = (o: ResolvedOptions, req: PayloadRequest, holder: Holder): P
   once(req, `holder:${holder}`, (r) => (holder === 'curate' || holder === 'edit' ? sitesFor(o, r, holder) : holder.startsWith(POSITION_PREFIX) ? positionSites(o, r, holder.slice(POSITION_PREFIX.length)) : Promise.resolve([])))
 
 /** Who holds `action` on a site: the site's own setting, or else the default. */
-export const holdersOn = (settings: Settings, o: ResolvedOptions, site: SiteId | null, action: PlaylistsAction): readonly Holder[] => settings.get(o.scope.field ? String(site) : '')?.[action] ?? DEFAULT_GRANTS[action]
+export const holdersOn = (settings: Settings, o: ResolvedOptions, site: SiteId | null, action: PlaylistsAction): readonly Holder[] => unreadable.has(settings) ? [] : settings.get(o.scope.field ? String(site) : '')?.[action] ?? DEFAULT_GRANTS[action]
 
 /**
  * The sites where a person may do `action`: for each holder the site's settings name for it, the sites the host says
@@ -174,6 +177,7 @@ export function actionSites(o: ResolvedOptions, req: PayloadRequest, action: Pla
   if (!ACTION_KEYS.includes(action)) return Promise.resolve([])
   return once(req, `action:${action}`, async (r) => {
     const settings = await settingsOf(o, req)
+    if (unreadable.has(settings)) return []
     const holders = new Set<Holder>(DEFAULT_GRANTS[action])
     for (const g of settings.values()) for (const h of g[action] ?? []) holders.add(h)
     const out = new Map<string, SiteId>()

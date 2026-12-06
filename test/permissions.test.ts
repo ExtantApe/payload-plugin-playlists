@@ -425,17 +425,19 @@ describe('anything broken reads as the defaults, never as more', () => {
       expect(await TRY.syncNow(memberA, 'A')).toBe(false)
     }
   })
-  it('a read that fails gives the defaults for every site', async () => {
+  it('a read that fails leaves only admins, even for a site narrowed to nobody', async () => {
     await narrow()
     const original = payload.find.bind(payload)
     ;(payload as unknown as { find: unknown }).find = (args: { collection: string }) => (args.collection === SLUG ? Promise.reject(new Error('made-up read failure')) : original(args as never))
     try {
-      expect(await TRY.syncNow(staffA, 'A')).toBe(true)
+      expect(await TRY.syncNow(staffA, 'A')).toBe(false)
       expect(await TRY.syncNow(memberA, 'A')).toBe(false)
       expect(await TRY.syncNow(producerA, 'A')).toBe(false)
     } finally {
       ;(payload as unknown as { find: unknown }).find = original
     }
+    // Once the read works again, the site's own narrowing applies.
+    expect(await TRY.syncNow(staffA, 'A')).toBe(false)
   })
   it('a position the host can’t answer for gives nothing, and a stored position that has gone is no one', async () => {
     await clear()
