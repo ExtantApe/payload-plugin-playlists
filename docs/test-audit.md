@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-12-02: who may do each staff action, set per site
+
+**New promises:** each of 19 actions follows the site's settings (defaults are the old rules); someone not named is refused over the Local API, REST and GraphQL; a site's record changes nothing on another site; only admins use the settings; one record for each site, also for saves at the same moment; an unknown key in a stored record is skipped and the rest holds; a malformed entry gives that action to admins only; a record that can't be used at all reads as the defaults; admins and the closed things stay closed.
+
+**Covered:** `test/permissions.test.ts` runs every action as staff, curator, a position holder, a member and an admin, on a site with no record, a record granting a position only, and an empty record. It also covers REST routes (review, Sync now, title routes, creator and video CRUD), GraphQL reads and deletes, who may read, add, change or delete the settings (all three APIs, signed out too), one record for each site (a second refused in turn, six saves at the same moment over REST and the Local API storing one, the unique key refusing a record the hook's count didn't see, and the key rewritten on every save and moved with the record), refused saves, stored records with an unknown key (a narrowed site stays narrow for all 19 actions, a position-only grant is kept), with a malformed entry in 9 forms (admins only for that action, the other entries and another site unchanged) and with a value that isn't an object, doubled, site-less and unreadable records, positions that throw or answer badly, host roles that answer badly, narrow versus full field sets, the review claim with two positions at once, and one settings read for each request. `test/client/permissions.test.tsx` covers the screen. The existing wrapped-hook and query-mark tests still pass, and the field rules now take the mark before their first await.
+
+**Gaps added after review:** the same-moment saves (fails with all six stored when the unique index is taken out), the unique key's refusal and its wording, the key staying the plugin's to write, the three stored-record cases above, unit cases for `readGrants`, and one settings read for a whole query through a video's creator (14 without the shared answers).
+
+**Gaps skipped:** a real positions plugin and the screen in a built admin (made-up host answers and jsdom); SQL adapters; Payload's own access internals; the one-record rule without a site field (the same hook and index with the key `all`; the harness can't start without a site field, because the videos collection then asks for two indexes named `youtubeId_1`); a database with index building off; a request object that can't take the answers key (it falls back to answers of its own, as before); `titleRules.preview` given without `videos.read` (it answers by design, and the README names the pairing).
+
 ## 2026-12-02: review follow-ups (replaced field rules across collections, the suggested-kind race)
 
 **New promises:** a field rule put on creators or videos after startup is handed a closed mark for a query on another of the plugin's collections that reaches it through `creator` or `video`, as it already was for a query on its own collection. A suggested kind saved while another curator decides answers 409 "already decided", over REST and the Local API.

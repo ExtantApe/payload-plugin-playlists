@@ -106,7 +106,7 @@ export const scope: PlaylistsOptions['scope'] = {
 
 const addTenantField = (config: Config): Config => ({
   ...config,
-  collections: (config.collections ?? []).map((c) => (['creators', 'videos'].includes(c.slug) ? { ...c, fields: [...c.fields, { name: 'tenant', type: 'text', index: true }] } : c)),
+  collections: (config.collections ?? []).map((c) => (['creators', 'videos', 'playlists-permissions'].includes(c.slug) ? { ...c, fields: [...c.fields, { name: 'tenant', type: 'text', index: true }] } : c)),
 })
 
 export const KINDS = [
@@ -129,7 +129,7 @@ export async function startPayload(change: (o: PlaylistsOptions) => PlaylistsOpt
       telemetry: false,
       typescript: { autoGenerate: false },
       db: mongooseAdapter({ url: m.getUri(key), ensureIndexes: true }),
-      collections: [{ slug: 'users', auth: true, fields: [{ name: 'site', type: 'text' }, { name: 'role', type: 'select', options: ['curator', 'staff', 'admin'] }] }, ...(extra.collections ?? [])],
+      collections: [{ slug: 'users', auth: true, fields: [{ name: 'site', type: 'text' }, { name: 'position', type: 'text' }, { name: 'role', type: 'select', options: ['curator', 'staff', 'admin'] }] }, ...(extra.collections ?? [])],
       plugins: [playlists(options), addTenantField, ...(extra.plugins ?? [])],
       ...(extra.onInit ? { onInit: extra.onInit } : {}),
     }),
@@ -153,10 +153,10 @@ export async function startPayload(change: (o: PlaylistsOptions) => PlaylistsOpt
 
 let people = 0
 export type Person = { id: string; email: string; password: string; site: string; role?: string; collection: 'users' }
-export async function person(payload: Payload, site: string, role?: 'curator' | 'staff' | 'admin'): Promise<Person> {
+export async function person(payload: Payload, site: string, role?: 'curator' | 'staff' | 'admin', position?: string): Promise<Person> {
   const i = ++people
   const password = `made-up-password-${i}`
-  const doc = (await payload.create({ collection: 'users', data: { email: `person-${i}@example.test`, password, site, role } as never })) as unknown as Person
+  const doc = (await payload.create({ collection: 'users', data: { email: `person-${i}@example.test`, password, site, role, position } as never })) as unknown as Person
   return { ...doc, password, collection: 'users' }
 }
 export async function tokenOf(payload: Payload, p: Person) {

@@ -1,7 +1,7 @@
 import type { Config, Plugin } from 'payload'
 
 import { keepQueryGuardLast } from './access.js'
-import { creatorsCollection, PACKAGE, ruleLogCollection, usageCollection, videosCollection } from './collections.js'
+import { creatorsCollection, PACKAGE, permissionsCollection, ruleLogCollection, usageCollection, videosCollection } from './collections.js'
 import { YOUTUBE_IMAGE_HOSTS } from './ids.js'
 import { keepNoCopy, keepShape } from './noCopy.js'
 import { functionsOf, protect } from './protect.js'
@@ -38,6 +38,11 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   if (!scope || typeof scope !== 'object') fail('`scope` is required: { field?, ofRequest?, sitesFor, isAdmin }.')
   if (!isFn(scope.sitesFor) || !isFn(scope.isAdmin)) fail('`scope.sitesFor` and `scope.isAdmin` must be functions.')
   if (scope.field !== undefined && (typeof scope.field !== 'string' || !scope.field)) fail('`scope.field` must name the field that holds a record’s site, or be left out.')
+  const pos = scope.positions as unknown
+  if (pos !== undefined) {
+    const p = pos as { names?: unknown; sitesFor?: unknown }
+    if (!p || typeof p !== 'object' || !isFn(p.sitesFor) || !(isFn(p.names) || (Array.isArray(p.names) && p.names.every((n) => typeof n === 'string' && n.length > 0)))) fail('`scope.positions` needs `names` (a list of position names, or a function that gives one) and `sitesFor(req, name)`.')
+  }
   if (scope.field && !isFn(scope.ofRequest)) fail('`scope.ofRequest` must be a function (req) => the visitor’s site, or null.')
   if (!isFn(options.enabled)) fail('`enabled` is required: (req) => boolean, whether outside calls are allowed.')
   const yt = options.youtube ?? {}
@@ -125,7 +130,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
     if (m.data !== undefined && !isFn(m.data)) fail('`shows.media.data` must be a function, or left out.')
     showsMedia = { collection: m.collection, siteField: m.siteField ?? scope.field ?? null, data: m.data }
   }
-  const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ruleLog: 'playlists-rule-log', ...(options.collections ?? {}) }
+  const collections = { creators: 'creators', videos: 'videos', usage: 'playlists-usage', ruleLog: 'playlists-rule-log', permissions: 'playlists-permissions', ...(options.collections ?? {}) }
   const existing = new Set((config.collections ?? []).map((c) => c.slug))
   for (const slug of Object.values(collections)) if (existing.has(slug)) fail(`the config already has a "${slug}" collection. Remove it: the plugin adds it.`)
   if (options.topics && !existing.has(options.topics.relationTo)) fail(`\`topics.relationTo\` names "${options.topics.relationTo}", which isn’t a collection here.`)
@@ -168,8 +173,9 @@ export const playlists =
   (options: PlaylistsOptions): Plugin =>
   (config: Config): Config => {
     const o = checkOptions(options, config)
-    const builders = { creators: creatorsCollection, videos: videosCollection, usage: usageCollection, ruleLog: ruleLogCollection } as const
+    const builders = { creators: creatorsCollection, videos: videosCollection, usage: usageCollection, ruleLog: ruleLogCollection, permissions: permissionsCollection } as const
     const collections = (Object.keys(builders) as (keyof typeof builders)[]).map((key) => {
+      if (key === 'permissions') return builders.permissions(o)
       const base = builders[key](o)
       const override = o.overrides?.[key]
       if (!override) return base
@@ -188,6 +194,10 @@ export const playlists =
         keepQueryGuardLast(payload, Object.values(o.collections))
         keepShape(payload, Object.values(o.collections))
         keepNoCopy(payload, Object.values(o.collections))
+        const site = o.scope.field
+        const settings = (payload.collections as Record<string, { config: { fields?: { name?: string }[] } } | undefined>)[o.collections.permissions]
+        if (site && settings && !(settings.config.fields ?? []).some((f) => f.name === site))
+          payload.logger?.warn?.(`Playlists: the "${o.collections.permissions}" collection has no "${site}" field, so the permissions screen can't save a site's settings and every site keeps the defaults. Add "${o.collections.permissions}" to the collections your multi-tenant plugin covers.`)
       },
     }
     if (options.admin === false) return out

@@ -6,6 +6,8 @@ import { noCopy } from './noCopy.js'
 import { resolvePath, pathContext, segmentsOf } from './queryPaths.js'
 import { shapeGuard } from './shape.js'
 import { hiddenPlaylists, hiddenShowsWhere } from './shows.js'
+import { actionSites } from './permissions.js'
+import type { PlaylistsAction } from './actions.js'
 import type { ResolvedOptions, SiteId } from './types.js'
 
 /**
@@ -48,6 +50,24 @@ type Answers = Map<string, Promise<unknown>>
 type RequestAnswers = { people: WeakMap<object, Answers>; signedOut: Answers }
 const memo = new WeakMap<object, RequestAnswers>()
 
+const ANSWERS = Symbol('playlists.requestAnswers')
+// What a request's answers are kept under: one object for the request and every copy made of it. The query guard's
+// marked copy and the copies Payload makes while it checks a query's paths read this from the request they were made
+// from, so they share its answers and nothing is worked out twice. Who the person is, which sites they hold and what
+// a site's settings say don't depend on the copy. A request that can't take the key keeps answers of its own.
+function answersKey(req: object): object {
+  const holder = req as Record<symbol, unknown>
+  const known = holder[ANSWERS]
+  if (known && typeof known === 'object') return known
+  const key = {}
+  try {
+    holder[ANSWERS] = key
+  } catch {
+    return req
+  }
+  return holder[ANSWERS] === key ? key : req
+}
+
 /** A copy of the request whose user stays `user`, whatever is later set on the request itself. */
 function pinned(req: PayloadRequest, user: unknown): PayloadRequest {
   const copy = isolateObjectProperty(req, 'user')
@@ -63,13 +83,14 @@ function pinned(req: PayloadRequest, user: unknown): PayloadRequest {
  * the answer is stored under, and must read the user (and hand a request to host code) only through it, so an answer is
  * worked out wholly for that user even if the request's user changes while it runs.
  */
-function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadRequest) => Promise<T>): Promise<T> {
+export function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadRequest) => Promise<T>): Promise<T> {
   if (!req || typeof req !== 'object') return fn(req)
   const user = (req as { user?: unknown }).user
   const own = pinned(req, user)
   if (user !== null && user !== undefined && typeof user !== 'object') return fn(own)
-  let r = memo.get(req)
-  if (!r) memo.set(req, (r = { people: new WeakMap(), signedOut: new Map() }))
+  const root = answersKey(req)
+  let r = memo.get(root)
+  if (!r) memo.set(root, (r = { people: new WeakMap(), signedOut: new Map() }))
   let m: Answers
   let full = key
   if (user) {
@@ -83,15 +104,11 @@ function once<T>(req: PayloadRequest, key: string, fn: (req: PayloadRequest) => 
 
 export const isAdmin = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'admin', (r) => exactlyTrue(() => o.scope.isAdmin(hostReq(r))))
 
-/** Editors may curate too. */
-export function curateSites(o: ResolvedOptions, req: PayloadRequest): Promise<SiteId[]> {
-  return once(req, 'curate', async (r) => {
-    const [c, e] = [await sitesFor(o, r, 'curate'), await sitesFor(o, r, 'edit')]
-    return [...new Set([...c, ...e])]
-  })
-}
-
-export const editSites = (o: ResolvedOptions, req: PayloadRequest) => once(req, 'edit', (r) => sitesFor(o, r, 'edit'))
+/**
+ * The sites where a person may do one staff action: the holders the site's own settings name for it (or the defaults,
+ * which are the plugin's original rules), each asked for their sites. Admins are handled by the caller.
+ */
+export { actionSites } from './permissions.js'
 
 /** Where a person's sites are: a list of sites as a query, `true` without scope, false when they hold none. */
 function onSites(o: ResolvedOptions, sites: SiteId[]): Where | boolean {
@@ -152,7 +169,7 @@ export function publicVideoWhere(o: ResolvedOptions): Where[] {
 export function readCreators(o: ResolvedOptions): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return anyOf([await publicPart(o, req, publicCreatorWhere()), onSites(o, await curateSites(o, req))])
+    return anyOf([await publicPart(o, req, publicCreatorWhere()), onSites(o, await actionSites(o, req, 'creators.read'))])
   }
 }
 
@@ -188,28 +205,32 @@ async function publicVideos(o: ResolvedOptions, req: PayloadRequest): Promise<Wh
 export function readVideos(o: ResolvedOptions): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return anyOf([await publicVideos(o, req), onSites(o, await curateSites(o, req))])
+    return anyOf([await publicVideos(o, req), onSites(o, await actionSites(o, req, 'videos.read'))])
   }
 }
 
-/** Editors of a site, or an admin. */
-export function editAccess(o: ResolvedOptions): Access {
+/** Holders of `action` on the record's site, or an admin. */
+export function editAccess(o: ResolvedOptions, action: PlaylistsAction): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return onSites(o, await editSites(o, req))
+    return onSites(o, await actionSites(o, req, action))
   }
 }
 
-/** Create: an editor somewhere (the site written is checked in a hook), or an admin. */
-export function createAccess(o: ResolvedOptions): Access {
-  return async ({ req }) => (await isAdmin(o, req)) || (await editSites(o, req)).length > 0
+/** Create: a holder of `action` somewhere (the site written is checked in a hook), or an admin. */
+export function createAccess(o: ResolvedOptions, action: PlaylistsAction): Access {
+  return async ({ req }) => (await isAdmin(o, req)) || (await actionSites(o, req, action)).length > 0
 }
 
-/** Curators and editors of the video's site, or an admin. What a curator may change is narrowed by a hook. */
-export function curateAccess(o: ResolvedOptions): Access {
+/**
+ * Update: holders of either action on the record's site, or an admin. What a holder of the narrow action alone may
+ * change is narrowed by a hook.
+ */
+export function updateAccess(o: ResolvedOptions, narrow: PlaylistsAction, full: PlaylistsAction): Access {
   return async ({ req }) => {
     if (await isAdmin(o, req)) return true
-    return onSites(o, await curateSites(o, req))
+    const sites = [...(await actionSites(o, req, narrow)), ...(await actionSites(o, req, full))]
+    return onSites(o, [...new Map(sites.map((x) => [String(x), x])).values()])
   }
 }
 
@@ -231,12 +252,14 @@ export { closeMarkAfter, closeMarkOnRead, closeScopedMark, scopedByGuard } from 
  * passes only on a query to one of the plugin's own collections that the query guard has kept to their own sites.
  * Anywhere else, a host collection's query through a relationship included, only an admin passes.
  */
-export function staffField(o: ResolvedOptions, role: 'curate' | 'edit' | 'admin' = 'curate'): FieldAccess {
+export function staffField(o: ResolvedOptions, role: PlaylistsAction | 'admin'): FieldAccess {
   const rule: FieldAccess = async ({ req, doc }) => {
+    // Whether the guard marked this query is judged as the rule is asked, before anything is awaited.
+    const marked = scopedByGuard(req)
     if (await isAdmin(o, req)) return true
     if (role === 'admin') return false
-    const sites = role === 'edit' ? await editSites(o, req) : await curateSites(o, req)
-    if (!doc) return sites.length > 0 && scopedByGuard(req)
+    const sites = await actionSites(o, req, role)
+    if (!doc) return sites.length > 0 && marked
     return holds(o, sites, o.scope.field ? (doc as Record<string, unknown>)[o.scope.field] : null)
   }
   READS_MARK.add(rule)
@@ -249,11 +272,13 @@ export function staffField(o: ResolvedOptions, role: 'curate' | 'edit' | 'admin'
  * from the database. A record whose related record or site can't be read is for an admin only. Without a record, the
  * same as `staffField`: a curator or editor passes only on a query the query guard has kept to their own sites.
  */
-export function staffFieldThrough(o: ResolvedOptions, own: string, relation: string, related: string): FieldAccess {
+export function staffFieldThrough(o: ResolvedOptions, own: string, relation: string, related: string, action: PlaylistsAction = 'ruleLog.read'): FieldAccess {
   const rule: FieldAccess = async ({ req, doc }) => {
+    // Whether the guard marked this query is judged as the rule is asked, before anything is awaited.
+    const marked = scopedByGuard(req)
     if (await isAdmin(o, req)) return true
-    const sites = await curateSites(o, req)
-    if (!doc) return sites.length > 0 && scopedByGuard(req)
+    const sites = await actionSites(o, req, action)
+    if (!doc) return sites.length > 0 && marked
     if (!sites.length) return false
     if (!o.scope.field) return true
     const site = await siteThrough(o, req, own, relation, related, doc as Record<string, unknown>)
@@ -292,9 +317,11 @@ async function siteThrough(o: ResolvedOptions, req: PayloadRequest, own: string,
  */
 export function rowsListField(o: ResolvedOptions): FieldAccess {
   const rule: FieldAccess = async ({ req, doc }) => {
+    // Whether the guard marked this query is judged as the rule is asked, before anything is awaited.
+    const marked = scopedByGuard(req)
     if (doc) return true
     if (await isAdmin(o, req)) return true
-    return (await curateSites(o, req)).length > 0 && scopedByGuard(req)
+    return (await actionSites(o, req, 'creators.read')).length > 0 && marked
   }
   READS_MARK.add(rule)
   return rule
@@ -450,7 +477,7 @@ function openFor(guard: unknown, collection: CollectionLike | undefined, a: Guar
  * `sitePath` is where a record's site is, for a collection without a site field of its own: `creator.<field>` on the
  * rule log. It defaults to the scope field.
  */
-export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'curate' | 'edit' | 'admin' = 'curate', crossings: Record<string, string> = {}, sitePath?: string): CollectionBeforeOperationHook {
+export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: PlaylistsAction | 'admin', crossings: Record<string, string> = {}, sitePath?: string): CollectionBeforeOperationHook {
   const guard: CollectionBeforeOperationHook = async ({ args, collection, operation, req: hookReq }) => {
     if (!['read', 'count', 'readDistinct'].includes(operation)) return args
     const a = args as GuardArgs
@@ -464,7 +491,7 @@ export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'c
     const used = [...pathsOf(a.where), ...sortPaths(a.sort), ...(typeof a.field === 'string' ? [a.field] : [])]
     if (!used.some((p) => touchesInternal(p, internal))) return inherited()
     if (await isAdmin(o, req)) return inherited()
-    const sites = role === 'admin' ? [] : role === 'edit' ? await editSites(o, req) : await curateSites(o, req)
+    const sites = role === 'admin' ? [] : await actionSites(o, req, role)
     if (!sites.length) throw new Forbidden(req.t)
     const field = o.scope.field
     const { open, crossed } = openFor(guard, collection as unknown as CollectionLike, a, operation, req?.payload, crossings)
@@ -480,7 +507,16 @@ export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'c
       }
     }
     if (field) {
-      const limits: Where[] = [{ [sitePath ?? field]: { in: sites } }, ...(open ? crossed.map((name) => ({ [`${name}.${field}`]: { in: sites } })) : [])]
+      // A path through a relationship reaches the related records only on sites where the person may also read them.
+      const crossLimits: Where[] = []
+      if (open)
+        for (const name of crossed) {
+          const target = crossings[name]
+          const read: PlaylistsAction | null = target === o.collections.creators ? 'creators.read' : target === o.collections.videos ? 'videos.read' : null
+          const allowed = read ? new Set((await actionSites(o, req, read)).map(String)) : null
+          crossLimits.push({ [`${name}.${field}`]: { in: allowed ? sites.filter((s) => allowed.has(String(s))) : sites } })
+        }
+      const limits: Where[] = [{ [sitePath ?? field]: { in: sites } }, ...crossLimits]
       a.where = a.where && Object.keys(a.where).length ? { and: [a.where, ...limits] } : limits.length === 1 ? limits[0]! : { and: limits }
     }
     if (a.req) a.req = withMark(a.req, open)

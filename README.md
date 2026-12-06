@@ -2,7 +2,7 @@
 
 Playlists for Payload: a curated list of YouTube creators for your site, with rules per channel, RSS checks before any Data API call, a daily unit cap, a curator's yes where you want one, and click-to-play youtube-nocookie embeds.
 
-**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. The latest release is 0.10.1. It hasn’t been tried on a live site. Everything runs on fakes only: 809 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Title rules and the rule log have never had a curator or a real admin behind them: the routes and the log ran only in tests.
+**Status:** phase 2, early (0.x). Version 0.3.0 is the first under the name Playlists. Earlier versions were published as `@extantape/payload-plugin-watchlist`. The latest release is 0.10.1. It hasn’t been tried on a live site. Everything runs on fakes only: 907 tests (2 of them compare against a snapshot that isn't in this repo, and are skipped without it) on Payload 3.92 with an in-memory MongoDB, a made-up YouTube and made-up feeds, and the components in jsdom. Nothing has called YouTube. The admin's review view, its nav link and the Sync now field have never been opened in a real Payload admin, and no page has been seen in a browser or tried with a screen reader. The facts about YouTube's feed (no key needed, about 15 newest uploads, how fast it updates) and YouTube's terms on stored data are not checked yet. Title rules and the rule log have never had a curator or a real admin behind them: the routes and the log ran only in tests.
 
 ## What it does
 
@@ -70,6 +70,25 @@ Write data has to be in the shape of the collection's fields. A key that starts 
 A video and its creator must be on the same site; anything else is refused, and the public read checks both.
 
 **Duplicating is off** for all three collections, for everyone, server code included: `payload.duplicate`, `payload.create` with `duplicateFromID`, REST and GraphQL. The admin has no Duplicate action for them. To make a record like another one, create it and pass the fields you want. The plugin sets this again at startup, in an `onInit` that runs after your config's own and those of plugins listed before Playlists. A plugin listed after Playlists can still run code after it, so list any plugin that could turn duplicating on before Playlists, and leave `disableOnInit` off.
+
+### Who may do what
+
+The table above is what you get until a site says otherwise. Each site can change it on one admin screen, **Playlists permissions** (the collection `playlists-permissions`, one record for each site). The screen lists 19 staff actions in six groups, and a checkbox for each role and position, each labeled as a sentence such as "Editors may run Sync now on a creator". Use the defaults puts today's rules back. The plugin has no opinion about roles or positions. It offers the defaults and nothing more.
+
+- **The defaults are the rules above.** Curators and editors read creators and videos, change a video's show state, kind and lock, change a creator's short name and Coming soon, decide on waiting videos, preview, show and save title rules, and read the rule log. Editors alone add, delete and change everything else on creators and videos, change a choice another curator holds, run Sync now and see the site's unit use. A site that never opens the screen behaves as before.
+- **Only admins use the screen.** Staff, curators and members can't read, add, change or delete a settings record, over the Local API, REST or GraphQL. Admins always keep every action and aren't listed.
+- **One record for each site, and it reaches that site only.** A record for site A changes nothing on site B. A second record for one site is refused, also when two saves arrive at the same moment: each record carries a `siteKey` the plugin writes on every save, with a unique index. The index is built when Payload starts, so leave the database adapter's index building on.
+- **A record with a bad entry keeps the rest.** These cases can only come from a write behind the screen's back, since a save refuses them. A key that isn't one of the 19 actions is skipped, and every action keeps what the record says. An action whose entry isn't a valid list of holders goes to admins only. Each is logged once.
+- **A record that can't be used means the defaults.** When a record's value isn't an object at all, or when a site has two records, that site is on the defaults above, with a warning in the log. That is never more than the plugin gave before these settings existed. It can be more than the site's own narrower settings gave, so watch for the warning. When the settings can't be read at all, every site is closed: only admins may do any staff action until the read works again, with a warning in the log. A record with no site applies to no site.
+- **An action the record doesn't name is on its default.** That includes an action added by a later version of the plugin: it starts on its default on every site until the site saves a choice for it.
+- **Each action checks only itself.** Someone who may decide on waiting videos also needs to read videos and change a video's show state, and showing a title pattern's matches needs the show state too. Give them together. A missing one gives a refusal.
+- **Previewing title matches reads hidden videos by itself.** Preview title matches (`titleRules.preview`) answers with the ID, title and publish date of the creator's hidden videos that match, and a count of matches a channel rule holds. It reads them with access off and doesn't ask for Read videos (`videos.read`). Someone given the preview alone can therefore see the titles of that site's hidden videos by trying patterns, so give it only to people who may read the site's videos.
+- **Some things can't be granted:** the day's unit total and the digests, moving a record to another site, the fields only the sync writes, duplicating, and the settings.
+- **Positions.** Roles come from `scope.sitesFor`, as before. To offer positions, add `scope.positions` with `names` (a list, or a function of Payload) and `sitesFor(req, name)`, which answers with the sites where the person holds that position. Playlists never imports a positions plugin. Without it only curators and editors are offered.
+- **Add the collection to your multi-tenant plugin,** the same as creators and videos, so each record carries its site. Without the site field the plugin logs a warning at startup.
+- **Sync now's refusal** now reads "Sync now isn’t open to you on this site."
+
+See `docs/design/action-permissions.md` for the full list of actions and how they resolve.
 
 ### What the public can read
 
@@ -139,7 +158,7 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 
 | Option | Default | What it does |
 |---|---|---|
-| `scope` | required | `field` (the site field, or leave out on a single-site install), `ofRequest(req)`, `sitesFor(req, 'curate' \| 'edit')`, `isAdmin(req)`. An answer is kept for one request and its user: the same request handed to a different user (another ID or collection, or signed out) is asked again, and a check that's still running keeps to the user it started with. Code that changes a user's roles or sites should use a new request for that user afterward; the old request keeps the old answer. |
+| `scope` | required | `field` (the site field, or leave out on a single-site install), `ofRequest(req)`, `sitesFor(req, 'curate' \| 'edit')`, `isAdmin(req)`, and optionally `positions` (see Who may do what). An answer is kept for one request and its user: the same request handed to a different user (another ID or collection, or signed out) is asked again, and a check that's still running keeps to the user it started with. Code that changes a user's roles or sites should use a new request for that user afterward; the old request keeps the old answer. |
 | `enabled` | required | Outside calls allowed: YouTube, the feed, notices. Only `true` allows any. |
 | `youtube.apiKey` | none: feed only | `(req) => key \| null` |
 | `youtube.dailyUnitCap` | 2000 | Units a day across every site |
@@ -259,7 +278,7 @@ Playlists imports no other plugin and needs none. It works with only Payload and
 Things it can work with, all optional and wired by the site:
 - **Notifications:** your site writes the `notify` function Playlists asks for and has it call that plugin's, choosing who hears about waiting reviews and stopped syncs. The two functions take different arguments, so you can't pass one in as the other.
 - **AI Budget:** wrap your `classify` with its budget check. Over budget, videos wait unclassified, so they don't show.
-- **A multi-tenant plugin:** it adds the site field; Playlists reads it through `scope`. Leave the rule log out of its collections: a line takes its site from its creator.
+- **A multi-tenant plugin:** it adds the site field; Playlists reads it through `scope`. Add `playlists-permissions` to its collections so each settings record carries its site. Leave the rule log out: a line takes its site from its creator.
 
 **Needs:** Payload `^3.92.0` as a peer dependency, with `@payloadcms/next` `^3.92.0` and React `^19.0.0` optional. No other EXTANT APE plugin is required.
 

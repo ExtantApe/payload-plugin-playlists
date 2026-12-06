@@ -1,6 +1,6 @@
 import { APIError, createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
-import { editSites, holds, isAdmin } from './access.js'
+import { actionSites, holds, isAdmin } from './access.js'
 import { sendReviewDigest } from './curation.js'
 import { optionsOf, syncCreator, type SyncReport } from './sync.js'
 
@@ -13,11 +13,11 @@ const inWords = (ms: number) => {
 }
 
 /**
- * Sync now, for one creator, asked for by a person: an editor of the creator's site, or an admin. It reads the creator
+ * Sync now, for one creator, asked for by a person: someone the site's permissions name for Sync now (editors unless the site changed it), or an admin. It reads the creator
  * in full and re-checks its stored videos, through the same unit ledger and daily cap as every other run, and holds the
  * same atomic run lock, so a second click (or the cron) while one is going gets a 409 and starts nothing.
  *
- * Signed out: 401. No editor role anywhere: 403. A creator that doesn't exist and one on a site the person doesn't edit
+ * Signed out: 401. Not named for Sync now anywhere: 403. A creator that doesn't exist and one on a site the person doesn't edit
  * get the same 404. A creator synced in the last `syncNow.cooldownMinutes` (10 by default), by anyone or by the cron,
  * gets a 429 that says when to try again (`retryAfter`, in seconds). With `youtube.siteDailyUnitCap`, the run also stays
  * inside its site's share of the day's units. It stores nothing of its own: the cooldown reads `lastSyncedAt`.
@@ -28,8 +28,8 @@ export async function syncNow(payload: Payload, args: { req: PayloadRequest; id:
   const id = String(args.id ?? '')
   if (!req?.user) throw refuse('Sign in first.', 401)
   const admin = await isAdmin(o, req)
-  const sites = admin ? [] : await editSites(o, req)
-  if (!admin && !sites.length) throw refuse('Sync now is for the site’s editors.', 403)
+  const sites = admin ? [] : await actionSites(o, req, 'syncNow')
+  if (!admin && !sites.length) throw refuse('Sync now isn’t open to you on this site.', 403)
   const creator = /^[a-f0-9]{24}$/i.test(id)
     ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, select: { lastSyncedAt: true, ...(o.scope.field ? { [o.scope.field]: true } : {}) } as never })) as Record<string, unknown> | null)
     : null
