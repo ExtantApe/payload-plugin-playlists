@@ -1,6 +1,7 @@
 import type { Payload, PayloadRequest, Where } from 'payload'
 
 import { idOf } from './access.js'
+import { isDatabaseWriteConflict } from './collections.js'
 import { showCover } from './ids.js'
 import { playlistIdOf } from './rules.js'
 import type { SafeGet } from './safeFetch.js'
@@ -273,14 +274,19 @@ export async function deleteUnusedCovers(ctx: { payload: Payload; o: ResolvedOpt
   const used = new Set(rows.flatMap((r) => [idOf(r.coverUpload), idOf(r.logoUpload)]).filter((x) => x !== null).map(String))
   for (const id of [...owned]) {
     if (used.has(id)) continue
-    owned.delete(id)
     const elsewhere: Where = { or: [{ 'shows.coverUpload': { equals: id } }, { 'shows.logoUpload': { equals: id } }] }
     const { totalDocs } = await ctx.payload.count({ collection: ctx.o.collections.creators, where: ctx.creatorId === null ? elsewhere : { and: [elsewhere, { id: { not_equals: ctx.creatorId } }] }, overrideAccess: true, req: ctx.req })
-    if (totalDocs > 0) continue
+    if (totalDocs > 0) {
+      owned.delete(id)
+      continue
+    }
     try {
       await ctx.payload.delete({ collection: media.collection as never, id, overrideAccess: true, depth: 0, req: ctx.req })
-    } catch {
+    } catch (error) {
+      // A write conflict ends the caller's transaction, so the loop stops there and the cover stays on the list.
+      if (isDatabaseWriteConflict(error)) throw error
       // Already gone, or the host's own rules refused: nothing points at it from here any more.
     }
+    owned.delete(id)
   }
 }

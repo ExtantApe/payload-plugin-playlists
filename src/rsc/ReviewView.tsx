@@ -1,10 +1,12 @@
 import { DefaultTemplate } from '@payloadcms/next/templates'
 import type { AdminViewServerProps, Payload, PayloadRequest } from 'payload'
 
+import { PermissionsGrid } from '../client/PermissionsGrid.js'
 import { ReviewQueue } from '../client/ReviewQueue.js'
 import { SyncNowButton } from '../client/SyncNowButton.js'
 import { topicNames } from '../collections.js'
 import { queueSitesOf, reviewQueueCount } from '../curation.js'
+import { positionNames } from '../permissions.js'
 import { isError } from '../server/result.js'
 import { QUEUES, reviewQueue, type QueueName } from '../server/staff.js'
 import { optionsOf } from '../sync.js'
@@ -129,4 +131,9 @@ export async function ReviewNavLink({ payload, user }: { payload: Payload; user?
 /** The creator's Sync now field: a UI field, so it stores nothing. */
 export function SyncNowField({ id, payload, collectionSlug }: { id?: number | string; payload: Payload; collectionSlug?: string }) {
   return <SyncNowButton id={id ?? null} api={payload.config.routes.api} collection={collectionSlug ?? optionsOf(payload).collections.creators} />
+}
+
+// The permissions record's screen: the checkboxes for each action, with the position names the site offers.
+export async function PermissionsField({ path, payload, readOnly }: { path?: string; payload: Payload; readOnly?: boolean }) {
+  return <PermissionsGrid path={path ?? 'grants'} positions={await positionNames(optionsOf(payload), payload)} readOnly={readOnly} />
 }

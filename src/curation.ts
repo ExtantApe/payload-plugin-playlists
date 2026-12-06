@@ -1,7 +1,7 @@
 import { createLocalReq, Forbidden, NotFound, APIError, type Payload, type PayloadRequest, type Where } from 'payload'
 import { randomUUID } from 'node:crypto'
 
-import { curateSites, exactlyTrue, holds, idOf, isAdmin } from './access.js'
+import { actionSites, exactlyTrue, holds, idOf, isAdmin } from './access.js'
 import { AlreadyDecided } from './errors.js'
 import { ledger } from './ledger.js'
 import { liveKindsOf, markerOf } from './live.js'
@@ -26,7 +26,7 @@ export async function reviewVideo(payload: Payload, args: { req: PayloadRequest;
   const video = (await payload.findByID({ collection: o.collections.videos, id, depth: 0, overrideAccess: false, user: req.user, req, disableErrors: true })) as Record<string, unknown> | null
   if (!video) throw new NotFound(req.t)
   const admin = await isAdmin(o, req)
-  if (!admin && !holds(o, await curateSites(o, req), o.scope.field ? video[o.scope.field] : null)) throw new Forbidden(req.t)
+  if (!admin && !holds(o, await actionSites(o, req, 'review.decide'), o.scope.field ? video[o.scope.field] : null)) throw new Forbidden(req.t)
   const model = (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<{ modifiedCount: number }> }> }).collections[o.collections.videos]
   if (!model?.updateOne) throw new Error('Playlists: review claims need MongoDB.')
   const token = `${idOf(req.user)}:${randomUUID()}`
@@ -107,7 +107,7 @@ export async function countWaiting(payload: Payload, site: SiteId | SiteId[] | n
 export async function queueSitesOf(o: ResolvedOptions, req: PayloadRequest, site?: SiteId | null): Promise<{ sites: SiteId[] | null } | null> {
   if (!req?.user) return null
   if (await isAdmin(o, req)) return { sites: site === undefined || site === null || !o.scope.field ? null : [site] }
-  const mine = await curateSites(o, req)
+  const mine = await actionSites(o, req, 'review.queue')
   if (!mine.length) return null
   if (!o.scope.field) return { sites: null }
   if (site === undefined || site === null) return { sites: mine }
