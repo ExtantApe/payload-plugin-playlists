@@ -468,6 +468,17 @@ export function queryGuard(o: ResolvedOptions, internal: InternalPaths, role: 'c
     if (!sites.length) throw new Forbidden(req.t)
     const field = o.scope.field
     const { open, crossed } = openFor(guard, collection as unknown as CollectionLike, a, operation, req?.payload, crossings)
+    // A rule swapped in or a field added after startup is closed here, before any field rule of this query can see the
+    // mark: on this collection and on every collection a path of this guard may cross into, whose field rules are
+    // asked with the same request.
+    if (open) {
+      closeFieldRules(collection as unknown as RuleHolder)
+      const all = req?.payload?.collections as Record<string, { config?: RuleHolder } | undefined> | undefined
+      for (const target of new Set(Object.values(crossings))) {
+        const related = all?.[target]?.config
+        if (related) closeFieldRules(related)
+      }
+    }
     if (field) {
       const limits: Where[] = [{ [sitePath ?? field]: { in: sites } }, ...(open ? crossed.map((name) => ({ [`${name}.${field}`]: { in: sites } })) : [])]
       a.where = a.where && Object.keys(a.where).length ? { and: [a.where, ...limits] } : limits.length === 1 ? limits[0]! : { and: limits }

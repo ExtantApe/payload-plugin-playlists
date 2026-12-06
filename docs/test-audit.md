@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-12-02: review follow-ups (replaced field rules across collections, the suggested-kind race)
+
+**New promises:** a field rule put on creators or videos after startup is handed a closed mark for a query on another of the plugin's collections that reaches it through `creator` or `video`, as it already was for a query on its own collection. A suggested kind saved while another curator decides answers 409 "already decided", over REST and the Local API.
+
+**Covered:** `test/replacedRules.test.ts`: a rule swapped in on a creators field and a field added to creators at runtime, each asked by a curator's query on videos and on the rule log through `creator.<field>` (4 tests). Each checks that the rule never saw an open mark, that the rule's own query about another site's hidden show is refused with a 400, and that a value that exists and one that doesn't get the same answer. All 4 fail without the change (the rule saw an open mark every time). `test/sameMoment.test.ts`: a test hook pauses a curator's suggested-kind write inside its transaction, after the video and its claim were read, while a second curator's decision commits. The test records the error the claim update threw (code 112, once over REST and once over the Local API), checks the 409 and its reason, and checks that the choice, kind and claim stored are the decider's. A second test sends the two writes at the same time 12 times over and checks every answer is 200 or 409 and the stored video agrees with the answers.
+
+**Gaps added:** the 6 tests above. The earlier entry for this pull request's first commit had no audit entry of its own; its tests are listed in the CHANGELOG (a rule swapped in on its own collection, `syncDue` freeing finished creators, a moved creator in `showMatches`, the total wait, the cover delete conflict).
+
+**Gaps skipped:** a field rule replaced while a query is already running (no test replaces one between the guard and the field check of the same query); GraphQL for the two races (the claim runs in the same hook for every API); the `showMatches` re-read of the creator, which doesn't lock the creator (no test moves a creator between that read and the write's commit); cover deletes against a real write conflict (a mock throws it; a real one needs two transactions on the uploads collection); SQL adapters.
+
 ## 2026-12-02: guard hooks found behind wrappers (K981)
 
 **New promises:** with Hats 0.6.0's wrappers on every hook, a curator's filter and sort on `locked` and other internal fields work; no role, another site's curator and an ordinary user are refused as before; a foreign hook after the guard or before the closing hooks still closes the mark; the guard stays closed on a loop or a chain over 32.

@@ -337,7 +337,7 @@ const stampTitleRules: CollectionBeforeChangeHook = ({ data, originalDoc, req, c
 /** Set by `showMatches` only, on a request it makes itself: the creator, its site and the pattern a curator used. */
 export const TITLE_MATCH = 'playlistsTitleMatch'
 /** `hidden` is the playlists of the site's hidden podcasts and shows, read when the request started. */
-export type TitleMatchContext = { creator: string; site: unknown; pattern: string; rule: string | null; at: string; hidden: string[]; match: (title: string | null | undefined) => boolean }
+export type TitleMatchContext = { creator: string; site: unknown; admin: boolean; pattern: string; rule: string | null; at: string; hidden: string[]; match: (title: string | null | undefined) => boolean }
 
 /**
  * Why a title pattern may not show this video, or null when it may. A pattern lifts only a hide that came from the
@@ -372,7 +372,10 @@ const titleMatchGuard =
     const m = (context as Record<string, unknown> | undefined)?.[TITLE_MATCH] as TitleMatchContext | undefined
     if (!m) return data
     if (operation !== 'update' || !originalDoc) throw new NotLiftable('Not a video of this creator.')
-    const creator = (await req.payload.findByID({ collection: o.collections.creators, id: m.creator, depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true } as never, req })) as { syncState?: unknown } | null
+    const field = o.scope.field
+    const creator = (await req.payload.findByID({ collection: o.collections.creators, id: m.creator, depth: 0, overrideAccess: true, disableErrors: true, select: { syncState: true, ...(field ? { [field]: true } : {}) } as never, req })) as Record<string, unknown> | null
+    // Anyone but an admin works on the site they were checked against: a creator moved since then is a 404, nothing saved.
+    if (!m.admin && field && (!creator || idOf(creator[field]) !== idOf(m.site))) throw new NotFound(req.t)
     const marker = markerOf(creator?.syncState)
     const problem = liftProblem(o, originalDoc, { ...m, liveKinds: marker.kind === 'bad' ? 'all' : liveKindsOf(o, marker) })
     if (problem) throw new NotLiftable(problem)
@@ -1012,7 +1015,7 @@ const claimGuard =
       try {
         won = await model.updateOne({ _id: originalDoc.id, $or: [{ claim: null }, { claim: { $exists: false } }] }, { $set: { claim: token } }, ...(session ? [{ session }] : []))
       } catch (error) {
-        if ((error as { code?: number } | null)?.code === 112 || /WriteConflict/i.test(String((error as Error | null)?.message))) throw new AlreadyDecided()
+        if (isDatabaseWriteConflict(error)) throw new AlreadyDecided()
         throw error
       }
       if (won.modifiedCount !== 1) throw new AlreadyDecided()

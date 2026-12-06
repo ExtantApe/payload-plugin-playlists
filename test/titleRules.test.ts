@@ -2,6 +2,8 @@ import { commitTransaction, createLocalReq, initTransaction, killTransaction, ty
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { TITLE_RULE_SAVE } from '../src/collections.js'
+import { AlreadyDecided } from '../src/errors.js'
+import { HELD_BY_TOTAL_MS } from '../src/titleRules.js'
 import { checkOptions, cleanPattern, isWriteConflict, logRuleUse, patternProblem, reviewVideo, ruleForTitle, saveTitleRule, showMatches, syncCreator, titleMatcher, titleMatches, type ClassifyHook } from '../src/index.js'
 import { HELD_FOR_SHOWS } from '../src/shows.js'
 import { fakeYoutube } from './fakeYoutube.js'
@@ -434,6 +436,76 @@ describe('saving rules', () => {
     expect(stored.titleRules ?? []).toEqual([])
     // An admin's save isn't tied to a site.
     expect((await saveTitleRule(payload, { req: reqOf(admin), creator: c, pattern: 'Live Q&A' })).added).toBe(true)
+  })
+
+  it('show-matches for a creator moved to another site after the person was checked answers 404, and nothing is shown', async () => {
+    const c = await creator()
+    const id = await video(c, 'Live Q&A moved')
+    const realFind = payload.findByID.bind(payload)
+    let once = true
+    ;(payload as { findByID: unknown }).findByID = async (args: Parameters<Payload['findByID']>[0]) => {
+      const doc = await realFind(args as never)
+      if (once && args.collection === 'creators' && String(args.id) === c) {
+        once = false
+        // An admin moves the creator to site B between the route's check and the write.
+        await payload.update({ collection: 'creators', id: c, data: { tenant: 'B' } as never, ...as(admin, 'A') })
+      }
+      return doc
+    }
+    let status: number | undefined
+    try {
+      await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A', ids: [id] })
+    } catch (error) {
+      status = (error as { status?: number }).status
+    } finally {
+      ;(payload as { findByID: unknown }).findByID = realFind
+    }
+    expect(once).toBe(false)
+    expect(status).toBe(404)
+    expect(await get(id)).toMatchObject({ shown: false })
+    expect((await get(id)).choice ?? null).toBeNull()
+    expect((await payload.count({ collection: 'playlists-rule-log' as never, where: { video: { equals: id } }, overrideAccess: true })).totalDocs).toBe(0)
+  })
+
+  it('a database write conflict that reaches the show-matches route answers 409 with plain words', async () => {
+    const c = await creator()
+    const realCount = payload.count.bind(payload)
+    ;(payload as { count: unknown }).count = async () => {
+      throw Object.assign(new Error('Write conflict during plan execution'), { code: 112 })
+    }
+    let r: Awaited<ReturnType<typeof post>>
+    try {
+      r = await post(`/creators/${c}/show-matches`, { pattern: 'live', ids: [await video(c, 'Live Q&A conflict')] }, curator)
+    } finally {
+      ;(payload as { count: unknown }).count = realCount
+    }
+    expect(r.status).toBe(409)
+    expect(r.body.errors[0].message).toMatch(/same moment/)
+  })
+
+  it('refused videos wait for the other write only so long in all, not each', async () => {
+    const c = await creator()
+    const ids: string[] = []
+    for (let i = 0; i < 20; i++) ids.push(await video(c, `Live Q&A batch ${i}`))
+    const hook: CollectionBeforeChangeHook = ({ context }) => {
+      if ((context as Record<string, unknown>).playlistsTitleMatch) throw new AlreadyDecided()
+      return {} as never
+    }
+    const started = Date.now()
+    const hooks = (payload.collections['videos' as never] as unknown as { config: { hooks: { beforeChange: CollectionBeforeChangeHook[] } } }).config.hooks
+    hooks.beforeChange.push(hook)
+    let r: Awaited<ReturnType<typeof showMatches>>
+    try {
+      r = await showMatches(payload, { req: reqOf(curator), creator: c, pattern: 'Live Q&A', ids })
+    } finally {
+      hooks.beforeChange = hooks.beforeChange.filter((x) => x !== hook)
+    }
+    const took = Date.now() - started
+    expect(r.shown).toBe(0)
+    expect(r.refused).toHaveLength(20)
+    for (const x of r.refused) expect(x.reason).toBe('It changed while saving. Try again.')
+    // Without the cap each video waits about 200 ms, 4 seconds in all.
+    expect(took).toBeLessThan(HELD_BY_TOTAL_MS + 1500)
   })
 
   it('the save applies only to the creator it was made for: a write on another creator with it is checked as usual', async () => {
