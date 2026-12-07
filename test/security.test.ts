@@ -18,7 +18,7 @@ const yt = fakeYoutube()
 export const PUBLIC_VIDEO_FIELDS = ['id', 'title', 'youtubeId', 'creator', 'publishedAt', 'shown', 'kind', 'choice', 'description', 'duration', 'thumbnail', 'playlists', 'unavailable', 'embeddable', 'madeForKids', 'tenant', 'createdAt', 'updatedAt']
 export const INTERNAL_VIDEO_FIELDS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim']
 export const PUBLIC_CREATOR_FIELDS = ['id', 'name', 'slug', 'generateSlug', 'listed', 'website', 'bio', 'avatar', 'showsDisplay', 'shows', 'channels', 'videosDefault', 'tenant', '_order', 'createdAt', 'updatedAt']
-export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
+export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastAttemptAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote']
 export const INTERNAL_CHANNEL_FIELDS = ['excludeKeywords', 'minMinutes', 'uploads', 'backfillToken', 'backfillDone', 'rssSeen']
 
 const restAs = (p: Person | null) => ({ token: p ? tokens[p.id] : undefined, site: p ? undefined : 'A' })

@@ -33,8 +33,8 @@ export type YtVideo = {
   madeForKids: boolean | null
 }
 
-/** Why a call failed: the quota is used up, a rate limit or YouTube's own error (worth a retry), or anything else. */
-export type YtFailure = 'quota' | 'retry' | 'other'
+/** Why a call failed: the quota is used up, a rate limit or YouTube's own error (worth a retry), no answer in time, or anything else. */
+export type YtFailure = 'quota' | 'retry' | 'timeout' | 'other'
 
 export class YouTubeError extends Error {
   constructor(
@@ -99,27 +99,47 @@ export type DataApi = ReturnType<typeof dataApi>
 /** Each method's cost in units, before it's called, so the ledger can refuse first. */
 export const COST = { channel: 1, playlistPage: 1, videos: 1, playlistTitle: 1, channelPlaylists: 1 } as const
 
-export function dataApi(key: string, fetcher: typeof fetch) {
+/** How long one Data API call may take before the sync gives up on it. */
+export const DEFAULT_TIMEOUT_MS = 15_000
+
+export function dataApi(key: string, fetcher: typeof fetch, timeoutMs: number = DEFAULT_TIMEOUT_MS) {
   if (typeof key !== 'string' || !key) throw new Error('Playlists: the Data API needs a key.')
   async function get<T>(path: string, params: Record<string, string | number | undefined>): Promise<T> {
     const q = new URLSearchParams(Object.entries({ ...params, key }).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)] as [string, string]])))
-    let res: Response
+    const ctl = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctl.abort()
+        reject(new YouTubeError(`YouTube ${path}: no answer in ${Math.round(timeoutMs / 1000)} seconds`, 'timeout'))
+      }, timeoutMs)
+    })
+    late.catch(() => undefined)
+    // The call and the reading of its answer, both inside the time limit.
+    const work = async (): Promise<T> => {
+      let res: Response
+      try {
+        res = await fetcher(`${BASE}/${path}?${q}`, { headers: { Accept: 'application/json' }, signal: ctl.signal })
+      } catch (error) {
+        throw new YouTubeError(`YouTube ${path}: ${scrub((error as Error | null)?.message ?? 'no answer', key)}`, 'retry')
+      }
+      const body = (await res.json().catch(() => null)) as (T & { error?: { message?: string; errors?: { reason?: string }[] } }) | null
+      if (!res.ok || !body) {
+        const reason = body?.error?.errors?.[0]?.reason ?? ''
+        const failure: YtFailure = /quotaExceeded|dailyLimitExceeded/i.test(reason)
+          ? 'quota'
+          : res.status === 429 || res.status >= 500 || /rateLimit/i.test(reason)
+            ? 'retry'
+            : 'other'
+        throw new YouTubeError(`YouTube ${path}: ${scrub(body?.error?.message ?? String(res.status), key)}`, failure)
+      }
+      return body
+    }
     try {
-      res = await fetcher(`${BASE}/${path}?${q}`, { headers: { Accept: 'application/json' } })
-    } catch (error) {
-      throw new YouTubeError(`YouTube ${path}: ${scrub((error as Error | null)?.message ?? 'no answer', key)}`, 'retry')
+      return await Promise.race([work(), late])
+    } finally {
+      clearTimeout(timer)
     }
-    const body = (await res.json().catch(() => null)) as (T & { error?: { message?: string; errors?: { reason?: string }[] } }) | null
-    if (!res.ok || !body) {
-      const reason = body?.error?.errors?.[0]?.reason ?? ''
-      const failure: YtFailure = /quotaExceeded|dailyLimitExceeded/i.test(reason)
-        ? 'quota'
-        : res.status === 429 || res.status >= 500 || /rateLimit/i.test(reason)
-          ? 'retry'
-          : 'other'
-      throw new YouTubeError(`YouTube ${path}: ${scrub(body?.error?.message ?? String(res.status), key)}`, failure)
-    }
-    return body
   }
   return {
     /** A channel by handle (`@name`) or by channel ID (from a pasted link). */

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A failed sync no longer counts as a sync.** New creator field `lastAttemptAt` (read-only, sync-only like `lastSyncedAt`) is set on every run. `lastSyncedAt` is set only when a run finishes with no error and no cap or quota stop. `syncDue` takes creators by oldest attempt (a creator with no `lastAttemptAt` is placed by `lastSyncedAt`, one never tried goes first), so a failed creator is tried again on the next run behind the others. Sync now's cooldown reads the later of the two times. No migration.
+- **A time limit on YouTube's Data API.** New `youtube.timeoutMs`, 15,000 by default. A call with no answer in time ends the run with `Sync stopped: YouTube <call>: no answer in 15 seconds`, with no retry. The run writes nothing to the creator but `lastAttemptAt`, the note and the lock release, and doesn't clear gone videos. `dataApi(key, fetch, timeoutMs)` takes the limit too, and passes an abort signal to `fetch`.
+- **The classifier gets the show's name.** Each input has `show` when the video is in one of the creator's shows or podcasts. It is untrusted text: flattened to one line and cut to the new `classifyShowNameChars` (60; 0 leaves it out).
+- **A clear note for a channel two creators hold.** When the store refuses a video because another creator on the site holds it, the sync stops with a plain note (`SHARED_CHANNEL_NOTE`) instead of a field error.
+- Tested: typecheck, the leak check and the full suite (936 passed, 3 skipped without the parity snapshot) on Payload 3.92 with an in-memory MongoDB and a made-up YouTube (`test/watchDifferences.test.ts`, 19 tests; the skipped retry test and two to-dos in `test/siteGaps.test.ts` moved there). Not tested: the SQL adapters, a real YouTube, a host's own queue under load, a live site.
+
 ## 0.11.0 (2026-12-06)
 
 **Security release: no. Host action: add `playlists-permissions` to your multi-tenant plugin's collections, and optionally pass `scope.positions`.**

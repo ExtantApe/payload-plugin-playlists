@@ -2,6 +2,17 @@
 
 Newest first.
 
+
+## 2026-12-07: attempts, the Data API time limit, the show name, a shared channel
+
+**Promises:** `lastSyncedAt` is set only by a run that finished clean; `lastAttemptAt` every run; the cron queue is oldest attempt first; a Data API call that doesn't answer in `youtube.timeoutMs` ends the run with no retry and nothing kept on the creator but the attempt; the classifier gets a capped, flattened show name; a channel held by two creators on a site gives a plain note.
+
+**Covered** (`test/watchDifferences.test.ts`, 19 tests): both times after a good run; a failed run, a never-synced failing creator and a cap stop each keeping `lastSyncedAt` as it was; queue order by attempt against order by last sync, a creator without `lastAttemptAt`, and a failed creator coming back on the next run; the client's timeout with a fetch that honors the abort, one that ignores it and an answer whose body never ends, with the key absent from the message; the default and the refused values of both options; a timed-out sync leaving channels, bio, sync state and videos alone and not retrying; a timed-out creator not stopping the others in the cron run; the show name on an episode and not on a standalone video; a long name with line breaks and a control character; the shared-channel note, the first creator's videos staying, and two sites holding one channel with no error; Sync now's cooldown counting the attempt.
+
+**Moved:** the skipped retry test and two to-dos in `test/siteGaps.test.ts` now live, and pass, in the new file.
+
+**Gaps skipped (and why):** a timeout inside a caller's transaction (the same unlock path as any other failure, which the transaction tests cover); the order when two creators have the same attempt time (falls back to the database's order, which no promise rests on); the README note and test that a title rule never shows a suggested-kind video (waits for a curator's yes).
+
 ## 2026-12-02: cases a host's own sync suite had, compared with this suite
 
 A host that ran its own sync before moving to the plugin had about 30 cases (or groups) it could no longer run against the plugin. Each was compared with this suite.

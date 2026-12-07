@@ -20,7 +20,7 @@ const inWords = (ms: number) => {
  * Signed out: 401. Not named for Sync now anywhere: 403. A creator that doesn't exist and one on a site the person doesn't edit
  * get the same 404. A creator synced in the last `syncNow.cooldownMinutes` (10 by default), by anyone or by the cron,
  * gets a 429 that says when to try again (`retryAfter`, in seconds). With `youtube.siteDailyUnitCap`, the run also stays
- * inside its site's share of the day's units. It stores nothing of its own: the cooldown reads `lastSyncedAt`.
+ * inside its site's share of the day's units. It stores nothing of its own: the cooldown reads `lastSyncedAt` and `lastAttemptAt`.
  */
 export async function syncNow(payload: Payload, args: { req: PayloadRequest; id: string; now?: Date }): Promise<SyncReport> {
   const o = optionsOf(payload)
@@ -31,12 +31,15 @@ export async function syncNow(payload: Payload, args: { req: PayloadRequest; id:
   const sites = admin ? [] : await actionSites(o, req, 'syncNow')
   if (!admin && !sites.length) throw refuse('Sync now isn’t open to you on this site.', 403)
   const creator = /^[a-f0-9]{24}$/i.test(id)
-    ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, select: { lastSyncedAt: true, ...(o.scope.field ? { [o.scope.field]: true } : {}) } as never })) as Record<string, unknown> | null)
+    ? ((await payload.findByID({ collection: o.collections.creators, id, depth: 0, overrideAccess: true, disableErrors: true, select: { lastSyncedAt: true, lastAttemptAt: true, ...(o.scope.field ? { [o.scope.field]: true } : {}) } as never })) as Record<string, unknown> | null)
     : null
   if (!creator || (!admin && !holds(o, sites, o.scope.field ? creator[o.scope.field] : null))) throw refuse('No such creator.', 404)
   // The cooldown: a creator rests after any sync, so repeated clicks can't spend the day's units. Admins wait too.
   const now = args.now ?? new Date()
-  const last = typeof creator.lastSyncedAt === 'string' ? new Date(creator.lastSyncedAt).getTime() : NaN
+  // A creator rests after any attempt, a failed one too: it counts the later of the last sync and the last attempt.
+  const at = (v: unknown) => (typeof v === 'string' ? new Date(v).getTime() : NaN)
+  const times = [at(creator.lastSyncedAt), at(creator.lastAttemptAt)].filter((t) => !Number.isNaN(t))
+  const last = times.length ? Math.max(...times) : NaN
   const wait = Number.isNaN(last) ? 0 : last + o.syncNowCooldownMs - now.getTime()
   if (wait > 0) throw refuse(`This creator was synced a moment ago. Try again ${inWords(wait)}.`, 429, { retryAfter: Math.ceil(wait / 1000) })
   // The sync writes as the plugin, on a request of its own, so the person's request isn't marked as a sync.

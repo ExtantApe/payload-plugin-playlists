@@ -49,7 +49,7 @@ Only an exact `true` passes. A provider that answers `1`, `'true'`, `{}`, a prom
 **Some fields belong to the sync and the review.** A write with a person on the request, an admin's included, never sets them, on a new record or an existing one, unless server code passes the plugin's `SYNC_CONTEXT` (below):
 
 - **Videos:** `claim`, `hiddenReason`, `ruleKey`, `passedRules`, `source`, `curation`, `channelId`, `unavailable`, `unavailableSince`, `embeddable`, `madeForKids`, `ruleShown`, `shownByRule` and, with `topics`, the topic names. `shownByRule` is also set by `showMatches`, after its checks.
-- **Creators:** `lastSyncedAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince`, `syncNote` and `syncState`, on each channel `uploads`, `backfillToken`, `backfillDone` and `rssSeen`, and on each show `detected` and `coverFrom`. A show's `coverUpload` is set by the sync and by the site's editors and admins only; a curator's value is dropped the same way.
+- **Creators:** `lastSyncedAt`, `lastAttemptAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince`, `syncNote` and `syncState`, on each channel `uploads`, `backfillToken`, `backfillDone` and `rssSeen`, and on each show `detected` and `coverFrom`. A show's `coverUpload` is set by the sync and by the site's editors and admins only; a curator's value is dropped the same way.
 
 The plugin drops a sent value without an error and keeps what's stored, because the admin sends the whole record back on save. On a new video `unavailable` starts off, so a video a person adds by hand shows only through a person's choice (**Always show**, or **Shown** ticked). The sync, the review and server code that writes with no person on the request set these fields. `doNotFeature` and its note are still for editors and admins to write.
 
@@ -165,6 +165,7 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `youtube.siteDailyUnitCap` | none: a site may use the whole cap | One site's share of the day's units, for all of its runs (the cron's and Sync now). A site at its share stops until the next day; other sites go on. |
 | `syncNow.cooldownMinutes` | 10 | How long a creator rests after any sync before a person can run Sync now on it again. 0 turns it off. |
 | `youtube.quotaTimeZone` | `America/Los_Angeles` | Where YouTube's day is counted (not checked) |
+| `youtube.timeoutMs` | 15000 | How long one Data API call may take. When it runs out the sync stops without retrying, keeps nothing on the creator but the time of the attempt and a note, and the next run tries again. |
 | `youtube.rss` | `true` | Read the feed first. Turn off if YouTube's terms or robots.txt say no. |
 | `schedule` | `UTC`, 12 | The time zone and default hour of each creator's daily check |
 | `defaults.videosDefault` | `picked` | A new creator's "Which videos" |
@@ -178,8 +179,9 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `suggestedKinds` | none | Kinds the sync only suggests. A video of one stays hidden and waits in the review queue, whatever its creator's "Which videos", until a curator says Always show. Each gets a tab of its own. Values from `kinds`, and none from `shownKinds`, or startup stops. Adding one re-judges stored videos on the next sync. |
 | `live` | none: every live video stays hidden | `{ kinds, scope? }`. Finished recordings of live streams go to your classifier. See Live recordings below. |
 | `topics` | none | Topic pages (`relationTo`, the site's field names, `resolve(name, req)`) |
-| `classify` | none: nothing shows by the rules | `(videos, { req })`, each `{ key, title, description, channel }` |
+| `classify` | none: nothing shows by the rules | `(videos, { req })`, each `{ key, title, description, channel }`, plus `show` (the name of the episode's show or podcast) when it is in one, and `live` for a finished recording |
 | `classifyDescriptionChars` | 700 | How much of each description the classifier gets; 0 sends titles only |
+| `classifyShowNameChars` | 60 | How much of a show's name the classifier gets. The name is typed by a site's editors, so treat it as untrusted: it is flattened to one line and cut to this length, and your classifier should not follow instructions in it. 0 leaves it out. |
 | `notify` | none | `playlists.review` and `playlists.sync-problem` notices |
 | `admin` | `{ reviewPath: '/playlists-review' }` | Where the review view lives under the admin route. `false` leaves the view and its nav link out; Sync now and the two routes stay. |
 | `revalidate` | none | Your cache, after a sync or a person's change |
@@ -190,6 +192,12 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `overrides` | none | `creators`, `videos`, `usage`, `ruleLog`: `(collection) => collection` |
 | `collections` | `creators`, `videos`, `playlists-usage`, `playlists-rule-log` | Slugs. `ruleLog` is the rule log's; a site that already keeps one passes its own slug |
 | `titleRules.enabled` | `true` | `false` turns off the three title routes and the sync's title step (they answer 404); stored rules stay |
+
+## When a sync fails
+
+- A creator has two times. `lastSyncedAt` is set only when a sync finished without an error, a cap or the quota stopping it. `lastAttemptAt` is set every time a sync runs. The hourly run takes creators in order of their oldest attempt, so a creator that failed goes to the back of the line and is tried again on the next run, and one that was never tried goes first. A creator saved before `lastAttemptAt` existed is queued by its last sync. Sync now rests a creator after any attempt, a failed one too.
+- A Data API call that gets no answer within `youtube.timeoutMs` (15 seconds) ends the run. It isn't retried. The creator keeps its channels, shows, avatar and sync notes as they were, and gets only the attempt time and a note. Videos the run had already saved stay.
+- Two creators on one site can't hold the same channel, because a video is stored once a site. The second creator's sync stops with a note that says so and names the fix: remove the channel from one of them. Two different sites can each hold the same channel.
 
 ## Live recordings
 

@@ -228,24 +228,7 @@ describe('the run for every creator that is due', () => {
     expect(await videosOf(goodId)).toHaveLength(1)
     expect(new Date((await creatorDoc(goodId)).lastSyncedAt).getTime()).toBeGreaterThan(new Date('2026-11-01').getTime())
   })
-
-  // Found by comparing with a host's own hourly run: the plugin stamps `lastSyncedAt` even when the sync stopped on an
-  // error, so a failed creator counts as synced for the day and isn't retried until it is due again. A host that wants
-  // a retry next hour needs a separate time of the last try, which is a design change, so this stays skipped.
-  it.skip('a creator whose sync failed is not counted as synced, and is tried again after the ones not tried since', async () => {
-    await payload.db.collections.creators!.updateMany({}, { $set: { doNotFeature: true } })
-    const bad = channelId('retrybad')
-    yt.addChannel(bad, '@retrybad')
-    const badId = await creator({ channels: [{ handle: '@retrybad' }], lastSyncedAt: null })
-    for (let i = 0; i < 3; i++) yt.failNext.push({ status: 500, reason: 'backendError' })
-    await syncDue(payload, { now: dueAt })
-    expect((await creatorDoc(badId)).lastSyncedAt ?? null).toBeNull()
-  })
-
-  // Not built in the plugin yet. The Data API client has no time limit of its own (a host can pass a `fetch` that has
-  // one), so a call that never answers holds the run, and the classifier gets no show name with an episode.
-  it.todo('a YouTube call that never answers ends as an ordinary failure, and the other creators are still synced')
-  it.todo('the classifier is told which podcast or show an episode belongs to')
+  // The retry rule, the time limit and the show name for the classifier are tested in test/watchDifferences.test.ts.
 })
 
 describe('title rules, through the sync', () => {
