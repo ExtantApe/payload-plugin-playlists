@@ -99,6 +99,13 @@ export type DataApi = ReturnType<typeof dataApi>
 /** Each method's cost in units, before it's called, so the ledger can refuse first. */
 export const COST = { channel: 1, playlistPage: 1, videos: 1, playlistTitle: 1, channelPlaylists: 1 } as const
 
+/** A time limit in words: milliseconds under 1000, else whole seconds ("1 second", "2 seconds"). */
+export function timeLimitText(ms: number): string {
+  if (ms < 1000) return `${ms} ms`
+  const s = Math.round(ms / 1000)
+  return `${s} ${s === 1 ? 'second' : 'seconds'}`
+}
+
 /** How long one Data API call may take before the sync gives up on it. */
 export const DEFAULT_TIMEOUT_MS = 15_000
 
@@ -111,7 +118,7 @@ export function dataApi(key: string, fetcher: typeof fetch, timeoutMs: number = 
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         ctl.abort()
-        reject(new YouTubeError(`YouTube ${path}: no answer in ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} seconds` : `${timeoutMs} ms`}`, 'timeout'))
+        reject(new YouTubeError(`YouTube ${path}: no answer in ${timeLimitText(timeoutMs)}`, 'timeout'))
       }, timeoutMs)
     })
     late.catch(() => undefined)

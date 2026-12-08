@@ -2,7 +2,7 @@ import { createLocalReq, initTransaction, killTransaction, type Payload } from '
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { checkOptions, syncNow, syncCreator, syncDue, SHARED_CHANNEL_NOTE, SyncTransactionLost, type ClassifyHook, type ClassifyInput } from '../src/index.js'
-import { dataApi, YouTubeError } from '../src/youtube.js'
+import { dataApi, timeLimitText, YouTubeError } from '../src/youtube.js'
 import { fakeYoutube, type FakeYoutube } from './fakeYoutube.js'
 import { channelId, person, scope, startPayload, stopHarness, videoId } from './harness.js'
 
@@ -225,7 +225,20 @@ describe('the Data API time limit', () => {
     expect(() => checkOptions({ ...(base as object), youtube: { timeoutMs: 2_147_483_648 } } as never, { collections: [] } as never)).toThrow(/2147483647/)
   })
 
-  it('a limit under half a second is named in milliseconds, not as 0 seconds', async () => {
+  it('a time limit reads in milliseconds under 1000 and in whole seconds after, with "1 second" in the singular', () => {
+    const cases: [number, string][] = [
+      [1, '1 ms'],
+      [999, '999 ms'],
+      [1000, '1 second'],
+      [1499, '1 second'],
+      [1500, '2 seconds'],
+      [2000, '2 seconds'],
+      [15_000, '15 seconds'],
+    ]
+    for (const [ms, text] of cases) expect(timeLimitText(ms)).toBe(text)
+  })
+
+  it('a limit under one second is named in milliseconds, not as 0 seconds', async () => {
     const never = (async (_u: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))) as unknown as typeof fetch
     const api = dataApi(KEY, never, 40)
     await expect(api.channel('@madeup')).rejects.toThrow(/no answer in 40 ms/)
