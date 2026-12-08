@@ -2,6 +2,17 @@
 
 Newest first.
 
+
+## 2026-12-07: attempts, the Data API time limit, the show name, a shared channel
+
+**Promises:** `lastSyncedAt` is set only by a run that finished clean; `lastAttemptAt` every run; the cron queue is oldest attempt first; a Data API call that doesn't answer in `youtube.timeoutMs` ends the run with no retry and nothing kept on the creator but the attempt; the classifier gets a capped, flattened show name; a channel held by two creators on a site gives a plain note.
+
+**Covered** (`test/watchDifferences.test.ts`, 19 tests): both times after a good run; a failed run, a never-synced failing creator and a cap stop each keeping `lastSyncedAt` as it was; queue order by attempt against order by last sync, a creator without `lastAttemptAt`, and a failed creator coming back on the next run; the client's timeout with a fetch that honors the abort, one that ignores it and an answer whose body never ends, with the key absent from the message; the default and the refused values of both options; a timed-out sync leaving channels, bio, sync state and videos alone and not retrying; a timed-out creator not stopping the others in the cron run; the show name on an episode and not on a standalone video; a long name with line breaks and a control character; the shared-channel note, the first creator's videos staying, and two sites holding one channel with no error; Sync now's cooldown counting the attempt.
+
+**Moved:** the skipped retry test and two to-dos in `test/siteGaps.test.ts` now live, and pass, in the new file.
+
+**Gaps skipped (and why):** a timeout inside a caller's transaction (the same unlock path as any other failure, which the transaction tests cover); the order when two creators have the same attempt time (falls back to the database's order, which no promise rests on); the README note and test that a title rule never shows a suggested-kind video (waits for a curator's yes).
+
 ## 2026-12-02: cases a host's own sync suite had, compared with this suite
 
 A host that ran its own sync before moving to the plugin had about 30 cases (or groups) it could no longer run against the plugin. Each was compared with this suite.
@@ -462,3 +473,20 @@ costs nothing" (only visible with a rule playlist: test changed), the ledger's q
 test), and the unclassified guard (rewritten so the check isn't doubled). After that, 43 of 44 killed. The one
 survivor, `reviewVideo`'s own site check, is a second wall: without it the curator's update still fails on the
 plugin's update access and the claim is let go, so no test can tell them apart. Kept as defense in depth.
+
+## 2026-12-07: review of the watch-differences change
+
+**Found:** a run that began with the day's quota already used up still set `lastSyncedAt` (only a mid-run stop was
+covered), which contradicted the README and CHANGELOG; the shared-channel error had no message, so a lost caller
+transaction ended with an empty reason; the lookup behind it read one page; `youtube.timeoutMs` above 2^31-1 passed
+start-up and then timed out every call; a limit under 500 ms was reported as 0 seconds; a show name cut by UTF-16 unit
+could leave half an emoji.
+
+**Tests added** (`test/watchDifferences.test.ts`, 19 to 24): quota stop at the start of a run keeps `lastSyncedAt` and
+records the attempt; the lost-transaction reason text for a shared channel; the largest accepted `timeoutMs` and the
+refusal of 2147483648 and 1e12; the millisecond wording under a second and seconds above it; an emoji at the show-name cut.
+
+**Mutation check:** with `failed = true` taken out of the start-of-run quota branch by hand, the new quota test failed
+(`lastSyncedAt` moved to the run's time). The file was restored from a copy and the suite passed again.
+
+**Skipped:** the paging flag on the shared-channel lookup (a read with no visible difference at one result).

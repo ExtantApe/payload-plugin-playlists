@@ -93,7 +93,7 @@ documents still read.
 | `channels[].rssSeen` | hidden text, **new** | the newest video ID seen in the channel's feed |
 | `channels[].curation` | select `inherit` \| `rules` \| `picked`, **new, optional** | only if the owner wants the yes per channel (open question 2) |
 | `syncDays`, `syncHour` | select (many), number | the schedule, in the site's time zone |
-| `lastSyncedAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince`, `syncNote`, `syncNow` | | sync state and the button |
+| `lastSyncedAt`, `lastAttemptAt`, `lastRecheckAt`, `lastFullSyncAt`, `syncingSince`, `syncNote`, `syncNow` | | sync state and the button |
 | `doNotFeature` | checkbox, **new** | a creator asked not to be featured: the sync stops, nothing of theirs shows, and the reason stays on record (see publishers' terms) |
 
 ### `videos`

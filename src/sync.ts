@@ -45,6 +45,18 @@ export type SyncReport = {
 
 export type SyncOptions = { now?: Date; full?: boolean; recheck?: boolean; budget?: number; req?: PayloadRequest }
 
+/** A Data API call that got no answer in time. The run ends and keeps nothing of itself on the creator but the attempt. */
+class TimedOut extends Error {}
+
+/** The video store refused a second copy of a video: another creator on the site already holds it. */
+export const SHARED_CHANNEL_NOTE = 'A video from this channel is already held by another creator on this site, so the sync stopped. A channel can belong to one creator at a time on a site. Remove the channel from one of them.'
+/** A create the store refused, which another creator's copy of the same video explains. */
+class SharedChannel extends Error {
+  constructor() {
+    super('another creator on this site holds a video from this channel')
+  }
+}
+
 class Stop extends Error {
   constructor(readonly why: 'cap' | 'site-cap' | 'quota') {
     super(why)
@@ -226,10 +238,13 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const showLists = new Map<string, { ids: Set<string>; complete: boolean }>()
   /** The playlists of shows that are hidden, or hidden if the site's setting is: a new video's place in them is checked before it can show. */
   const mayHide = () => showsOf({ shows, channels, showsDisplay: creator.showsDisplay as string | null }, 'hide').filter((s) => s.display === 'hide').map((s) => s.playlist)
+  /** True when the run stopped before it could finish: an error, a cap or the quota. Such a run records the attempt but isn't a sync. */
+  let failed = false
   const usage = await env.ledger.usage()
-  const api: DataApi | null = env.key && !usage.quotaStopped ? dataApi(env.key, env.fetcher) : null
+  const api: DataApi | null = env.key && !usage.quotaStopped ? dataApi(env.key, env.fetcher, o.timeoutMs) : null
   if (env.key && usage.quotaStopped) {
     report.stopped = 'quota'
+    failed = true
     notes.push('YouTube’s daily quota is used up; the API waits for tomorrow.')
   }
   if (!env.key) notes.push('No API key: new videos from the feed wait for review, unchecked by the rules.')
@@ -251,6 +266,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
           await env.sleep(RETRY_WAITS_MS[attempt]!)
           continue
         }
+        if (error instanceof YouTubeError && error.failure === 'timeout') throw new TimedOut(error.message)
         throw error
       }
     }
@@ -311,6 +327,17 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       return read?.complete ? false : Boolean(existing?.playlists?.includes(pid))
     })
   /**
+   * The name of the first show or podcast a video is in, for the classifier: editors' text, so untrusted. Control
+   * characters and runs of space are flattened and the name is cut to `classifyShowNameChars`. Null when it has none.
+   */
+  const showNameFor = (id: string, existing?: Stored): string | null => {
+    if (o.showNameChars === 0) return null
+    const pid = showPart(id, existing)[0]
+    const row = pid ? showsOf({ shows, channels }).find((s) => s.playlist === pid) : null
+    const name = Array.from((row?.name ?? '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()).slice(0, o.showNameChars).join('').trim()
+    return name || null
+  }
+  /**
    * True for a video that is new (or held before) and might be in a hidden show whose list wasn't read in full this
    * run. It's stored without showing until a run reads that list in full.
    */
@@ -329,7 +356,15 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       report.updated++
       return String(existing.id)
     }
-    const made = await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(via) })
+    let made: { id: string | number }
+    try {
+      made = await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(via) })
+    } catch (error) {
+      // The store's unique key refused a second copy. If another creator on this site holds the video, say so plainly.
+      const other = typeof data.youtubeId === 'string' ? await payload.find({ collection: o.collections.videos, where: { and: [{ youtubeId: { equals: data.youtubeId } }, { creator: { not_equals: creatorId } }, ...(o.scope.field && creator[o.scope.field] !== undefined ? [{ [o.scope.field]: { equals: idOf(creator[o.scope.field]) } }] : [])] }, limit: 1, depth: 0, overrideAccess: true, select: { id: true } as never, pagination: false, req: ownContext(via) }).catch(() => null) : null
+      if (other?.docs.length) throw new SharedChannel()
+      throw error
+    }
     report.added++
     return String(made.id)
   }
@@ -401,6 +436,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     livePulled = true
   }
 
+  let timedOut = false
   try {
     try {
       await pullLive()
@@ -560,7 +596,10 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       if (toClassify.length && o.classify) {
         try {
           const got = await o.classify(
-            toClassify.map((v) => ({ key: v.id, title: v.title, description: v.description.slice(0, o.descriptionChars), channel: ch.title ?? ch.handle, ...(v.live ? { live: true as const } : {}) })),
+            toClassify.map((v) => {
+              const show = showNameFor(v.id, known.get(v.id))
+              return { key: v.id, title: v.title, description: v.description.slice(0, o.descriptionChars), channel: ch.title ?? ch.handle, ...(show ? { show } : {}), ...(v.live ? { live: true as const } : {}) }
+            }),
             { req },
           )
           if (got instanceof Map) classes = got
@@ -665,12 +704,15 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       throw error instanceof SyncTransactionLost ? error : new SyncTransactionLost((error as Error | null)?.message ?? 'unknown error')
     }
     if (error instanceof Stop) {
+      failed = true
       report.stopped = error.why
       notes.push(error.why === 'cap' ? `Today’s cap of ${o.dailyUnitCap} units is reached; the next run continues.` : error.why === 'site-cap' ? `This site’s share of today’s units (${o.siteDailyUnitCap}) is used; the next run continues tomorrow.` : 'YouTube’s daily quota is used up; the next run continues.')
       await tell(o, req, env.enabled, { kind: 'playlists.sync-problem', site, creator: creatorId, problem: error.why, note: notes.at(-1)! })
     } else {
-      const message = scrub((error as Error | null)?.message ?? 'unknown error', env.key ?? '')
-      notes.push(`Sync stopped: ${message}`)
+      failed = true
+      timedOut = error instanceof TimedOut
+      const message = error instanceof SharedChannel ? SHARED_CHANNEL_NOTE : scrub((error as Error | null)?.message ?? 'unknown error', env.key ?? '')
+      notes.push(timedOut ? `Sync stopped: ${message}. Nothing else on this creator was changed.` : `Sync stopped: ${message}`)
       await tell(o, req, env.enabled, { kind: 'playlists.sync-problem', site, creator: creatorId, problem: 'error', note: message })
     }
   }
@@ -686,7 +728,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       throw error instanceof SyncTransactionLost ? error : new SyncTransactionLost((error as Error | null)?.message ?? 'unknown error')
     }
   }
-  if (o.goneMode === 'clear') report.cleared = await lastly(() => clearGone(payload, o, creatorId, nowDate, req))
+  if (o.goneMode === 'clear' && !timedOut) report.cleared = await lastly(() => clearGone(payload, o, creatorId, nowDate, req))
   const done = channels.every((c) => c.backfillDone)
   notes.unshift(
     `${report.added} new, ${report.updated} updated: ${report.passed} passed the rules, ${report.review} wait for review.${report.unavailable ? ` ${report.unavailable} gone from YouTube.` : ''}${report.returned ? ` ${report.returned} back on YouTube.` : ''}${report.units ? ` ${report.units} API units.` : ''}${!api || done ? '' : ' More history next run.'}`,
@@ -697,21 +739,23 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     if (liveNow) state.live = liveNow
     else delete state.live
   }
+  const attempt = { lastAttemptAt: nowDate.toISOString(), syncNote: report.note, syncingSince: null }
+  // A stopped run (an error, a cap, the quota) records the attempt but isn't a sync: `lastSyncedAt` stays as it was. A
+  // run that timed out keeps nothing else of itself on the creator.
   await lastly(() => payload.update({
     collection: o.collections.creators,
     id: creatorId,
-    data: {
+    data: (timedOut ? attempt : {
+      ...attempt,
       channels,
       shows,
       syncState: state,
       avatar,
       bio,
-      lastSyncedAt: nowDate.toISOString(),
-      syncNote: report.note,
-      syncingSince: null,
+      ...(failed ? {} : { lastSyncedAt: nowDate.toISOString() }),
       ...(finished && api && (opts.recheck || opts.full) ? { lastRecheckAt: nowDate.toISOString() } : {}),
       ...(finished && api && opts.full ? { lastFullSyncAt: nowDate.toISOString() } : {}),
-    } as never,
+    }) as never,
     overrideAccess: true,
     depth: 0,
     context: syncContext,
@@ -834,11 +878,16 @@ export async function syncDue(payload: Payload, opts: { now?: Date; budgetMs?: n
     depth: 0,
     pagination: false,
     overrideAccess: true,
-    sort: 'lastSyncedAt',
-    select: { lastSyncedAt: true, syncDays: true, syncHour: true, lastRecheckAt: true, lastFullSyncAt: true } as never,
+    select: { lastSyncedAt: true, lastAttemptAt: true, syncDays: true, syncHour: true, lastRecheckAt: true, lastFullSyncAt: true } as never,
   })
   const out: CronReport = { due: 0, synced: 0, skipped: 0, busy: 0, stopped: null, reports: [] }
-  for (const c of docs as unknown as { id: string; lastSyncedAt?: string | null; syncDays?: string[] | null; syncHour?: number | null; lastRecheckAt?: string | null; lastFullSyncAt?: string | null }[]) {
+  // The oldest attempt first. A creator stored before `lastAttemptAt` existed counts by its last sync, and one never tried (time 0) goes first.
+  const tried = (c: { lastAttemptAt?: string | null; lastSyncedAt?: string | null }) => {
+    const at = Date.parse(String(c.lastAttemptAt ?? c.lastSyncedAt ?? ''))
+    return Number.isFinite(at) ? at : 0
+  }
+  const queue = (docs as unknown as { id: string; lastAttemptAt?: string | null; lastSyncedAt?: string | null; syncDays?: string[] | null; syncHour?: number | null; lastRecheckAt?: string | null; lastFullSyncAt?: string | null }[]).map((c, i) => ({ c, i })).sort((a, b) => tried(a.c) - tried(b.c) || a.i - b.i).map((x) => x.c)
+  for (const c of queue) {
     if (!isDue(now, c, o.timeZone, o.defaultHour)) continue
     out.due++
     if (Date.now() - start > budgetMs || out.stopped) {

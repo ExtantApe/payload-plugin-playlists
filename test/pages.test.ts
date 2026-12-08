@@ -182,7 +182,7 @@ describe('the fields the site’s pages read', () => {
   const CREATOR_READS = ['name', 'slug', 'bio', 'avatar', 'website', 'channels', 'shows', 'showsDisplay', 'videosDefault']
   const VIDEO_READS = ['title', 'youtubeId', 'creator', 'publishedAt', 'duration', 'thumbnail', 'kind', 'playlists', 'species', 'speciesState']
   const HIDDEN_IN_CHANNELS = ['backfillToken', 'uploads', 'rssSeen', 'excludeKeywords', 'minMinutes', 'backfillDone', 'speciesMode', 'speciesTitles']
-  const HIDDEN_ON_CREATORS = ['syncHour', 'syncDays', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'doNotFeature', 'doNotFeatureNote']
+  const HIDDEN_ON_CREATORS = ['syncHour', 'syncDays', 'lastSyncedAt', 'lastAttemptAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'doNotFeature', 'doNotFeatureNote']
   const HIDDEN_ON_VIDEOS = ['hiddenReason', 'ruleKey', 'locked', 'source', 'channelId', 'curation', 'passedRules', 'unavailableSince', 'claim', 'speciesNames']
   const who = (kind: string) => (kind === 'member' ? { token: tokens[member.id], site: 'A' } : { site: 'A' })
 

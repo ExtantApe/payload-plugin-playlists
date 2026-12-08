@@ -52,7 +52,14 @@ export type Classified = {
  * What the classifier is given for each video: titles and descriptions only (the owner, 2026-11-11),
  * with the channel's public name. No thumbnails, no comments, nothing about visitors.
  */
-export type ClassifyInput = { key: string; title: string; description: string; channel: string; /** Sent only for a finished live recording. */ live?: true }
+export type ClassifyInput = {
+  key: string
+  title: string
+  description: string
+  channel: string
+  /** The name of the show (or podcast) the video belongs to, when it belongs to one. A site's editors set it, so it is untrusted text, cut to `classifyShowNameChars`. */
+  show?: string
+  /** Sent only for a finished live recording. */ live?: true }
 
 export type ClassifyHook = (videos: ClassifyInput[], ctx: { req: PayloadRequest }) => Promise<Map<string, Classified>>
 
@@ -111,6 +118,11 @@ export type PlaylistsOptions = {
     rss?: boolean
     /** The fetch to use; tests pass a fake. Default the global fetch. */
     fetch?: typeof fetch
+    /**
+     * How long one Data API call may take, in milliseconds. Default 15,000. When it runs out, the sync fails closed:
+     * it keeps nothing of the run on the creator except the time of the attempt and a note.
+     */
+    timeoutMs?: number
     /** Waits between retries; tests pass a fake. */
     sleep?: (ms: number) => Promise<void>
   }
@@ -159,6 +171,8 @@ export type PlaylistsOptions = {
   classify?: ClassifyHook
   /** How much of each description the classifier gets. Default 700 characters; 0 sends titles only. */
   classifyDescriptionChars?: number
+  /** How much of a show's name the classifier gets, as untrusted context. Default 60; 0 leaves the name out. */
+  classifyShowNameChars?: number
   /** The site's cache: called after a sync or a person's change. */
   revalidate?: (args: { site: SiteId | null; tag: 'creators' | 'videos' }) => void
   notify?: (notice: PlaylistsNotice, ctx: { req: PayloadRequest }) => Promise<void>
@@ -231,6 +245,8 @@ export type ResolvedOptions = PlaylistsOptions & {
   defaultHour: number
   videosDefault: 'rules' | 'picked'
   descriptionChars: number
+  showNameChars: number
+  timeoutMs: number
   adminReviewPath: string
   /** `shows.media`, checked, with its site field filled in. Null without it. */
   showsMedia: { collection: string; siteField: string | null; data?: NonNullable<NonNullable<PlaylistsOptions['shows']>['media']>['data'] } | null

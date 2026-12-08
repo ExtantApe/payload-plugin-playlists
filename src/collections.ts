@@ -43,7 +43,7 @@ export const CREATOR_CURATOR_ROW_FIELDS: Record<string, string[]> = { shows: ['c
  * Everything else on a creator or a video is public (listed in the README). `videosDefault` is public since 2026-11-11
  * (the site's team): the site's visibility rules read it and filter on it.
  */
-export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState', 'titleRules']
+export const INTERNAL_CREATOR_FIELDS = ['doNotFeature', 'doNotFeatureNote', 'syncDays', 'syncHour', 'lastSyncedAt', 'lastAttemptAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState', 'titleRules']
 /** Inside `shows`: the show's feed and where its stored cover came from. Everything else on a show is public. */
 export const INTERNAL_SHOW_FIELDS = ['feed', 'coverFrom', 'allowLive']
 /** Inside `channels`: the rules and the sync's state. `handle`, `title`, `channelId` and `playlists` (the site's pages read the old "own filter" names there) are public. */
@@ -197,7 +197,7 @@ function siteGuard(o: ResolvedOptions, kind: 'creators' | 'videos', curatorMay: 
 }
 
 /** On a creator, and on each of its channels: the sync's own state. */
-const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState']
+const SYNC_CREATOR_FIELDS = ['lastSyncedAt', 'lastAttemptAt', 'lastRecheckAt', 'lastFullSyncAt', 'syncingSince', 'syncNote', 'syncState']
 /** On each of a creator's shows: what only the sync writes, and what only the sync and the site's editors write. */
 const SYNC_SHOW_FIELDS = ['detected', 'coverFrom']
 const EDITOR_SHOW_FIELDS = ['coverUpload']
@@ -844,6 +844,7 @@ function creatorsBase(o: ResolvedOptions): CollectionConfig {
         ],
       },
       { name: 'lastSyncedAt', type: 'date', admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' } } },
+      { name: 'lastAttemptAt', type: 'date', admin: { position: 'sidebar', readOnly: true, date: { pickerAppearance: 'dayAndTime' }, description: 'The last time a sync ran, whether or not it worked. Last synced is set only when a sync worked.' } },
       { name: 'lastRecheckAt', type: 'date', admin: { hidden: true } },
       { name: 'lastFullSyncAt', type: 'date', admin: { hidden: true } },
       { name: 'syncingSince', type: 'date', admin: { hidden: true } },

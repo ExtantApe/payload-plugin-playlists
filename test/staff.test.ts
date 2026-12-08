@@ -27,7 +27,7 @@ const topicIds: Record<string, string> = {}
 const reqOf = (p: Person | null, site?: string) => createLocalReq({ user: (p ?? undefined) as never, context: site ? { site } : {} }, payload)
 const raw = (slug: string) => (payload.db as unknown as { collections: Record<string, { collection: { findOne: (f: object) => Promise<Doc | null>; updateOne: (f: object, u: object, o?: object) => Promise<unknown>; deleteMany: (f: object) => Promise<unknown> } }> }).collections[slug]!.collection
 /** Ends a creator's rest after a sync, as if the cooldown had passed. */
-const rested = (id: string) => (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<unknown> }> }).collections.creators!.updateOne({ _id: id }, { $set: { lastSyncedAt: new Date(Date.now() - 3600_000) } })
+const rested = (id: string) => (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<unknown> }> }).collections.creators!.updateOne({ _id: id }, { $set: { lastSyncedAt: new Date(Date.now() - 3600_000), lastAttemptAt: new Date(Date.now() - 3600_000) } })
 const clearUsage = () => raw('playlists-usage').deleteMany({})
 const usage = async () => { const d = await raw('playlists-usage').findOne({}); return d ? [d] : [] }
 const post = (path: string, p: Person | null, body?: unknown) => h.rest(path, { method: 'POST', token: p ? tokens[p.id] : undefined, site: p ? undefined : 'A', body })
@@ -195,7 +195,7 @@ describe('Sync now', () => {
     expect((await payload.findByID({ collection: 'creators', id: ids.now!, overrideAccess: true })).syncingSince ?? null).toBeNull()
     // The cron's sync counts too: three minutes after any sync, seven are left.
     const at = new Date('2027-01-05T12:00:00Z')
-    await (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<unknown> }> }).collections.creators!.updateOne({ _id: ids.now }, { $set: { lastSyncedAt: new Date(at.getTime() - 3 * 60_000) } })
+    await (payload.db as unknown as { collections: Record<string, { updateOne: (f: object, u: object) => Promise<unknown> }> }).collections.creators!.updateOne({ _id: ids.now }, { $set: { lastSyncedAt: new Date(at.getTime() - 3 * 60_000), lastAttemptAt: new Date(at.getTime() - 3 * 60_000) } })
     await expect(syncNow(payload, { req: await reqOf(staff), id: ids.now!, now: at })).rejects.toMatchObject({ status: 429, message: 'This creator was synced a moment ago. Try again in 7 minutes.', data: { retryAfter: 420 } })
     await expect(syncNow(payload, { req: await reqOf(staff), id: ids.now!, now: new Date(at.getTime() + 6.5 * 60_000) })).rejects.toMatchObject({ status: 429, message: 'This creator was synced a moment ago. Try again in under a minute.', data: { retryAfter: 30 } })
     // Once it has passed, the click runs. Someone who may not sync learns nothing about the cooldown.
