@@ -473,3 +473,20 @@ costs nothing" (only visible with a rule playlist: test changed), the ledger's q
 test), and the unclassified guard (rewritten so the check isn't doubled). After that, 43 of 44 killed. The one
 survivor, `reviewVideo`'s own site check, is a second wall: without it the curator's update still fails on the
 plugin's update access and the claim is let go, so no test can tell them apart. Kept as defense in depth.
+
+## 2026-12-07: review of the watch-differences change
+
+**Found:** a run that began with the day's quota already used up still set `lastSyncedAt` (only a mid-run stop was
+covered), which contradicted the README and CHANGELOG; the shared-channel error had no message, so a lost caller
+transaction ended with an empty reason; the lookup behind it read one page; `youtube.timeoutMs` above 2^31-1 passed
+start-up and then timed out every call; a limit under 500 ms was reported as 0 seconds; a show name cut by UTF-16 unit
+could leave half an emoji.
+
+**Tests added** (`test/watchDifferences.test.ts`, 19 to 24): quota stop at the start of a run keeps `lastSyncedAt` and
+records the attempt; the lost-transaction reason text for a shared channel; the largest accepted `timeoutMs` and the
+refusal of 2147483648 and 1e12; the millisecond wording under a second and seconds above it; an emoji at the show-name cut.
+
+**Mutation check:** with `failed = true` taken out of the start-of-run quota branch by hand, the new quota test failed
+(`lastSyncedAt` moved to the run's time). The file was restored from a copy and the suite passed again.
+
+**Skipped:** the paging flag on the shared-channel lookup (a read with no visible difference at one result).

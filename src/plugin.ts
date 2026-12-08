@@ -52,7 +52,7 @@ export function checkOptions(options: PlaylistsOptions, config: Config): Resolve
   const siteCap = yt.siteDailyUnitCap ?? null
   if (siteCap !== null && !(Number.isInteger(siteCap) && siteCap > 0 && siteCap <= cap)) fail('`youtube.siteDailyUnitCap` must be a whole number above 0 and no more than `youtube.dailyUnitCap`.')
   const timeoutMs = yt.timeoutMs ?? 15_000
-  if (!(Number.isInteger(timeoutMs) && timeoutMs >= 1)) fail('`youtube.timeoutMs` must be a whole number of milliseconds, 1 or more.')
+  if (!(Number.isInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 2_147_483_647)) fail('`youtube.timeoutMs` must be a whole number of milliseconds, from 1 to 2147483647.')
   const cooldown = options.syncNow?.cooldownMinutes ?? 10
   if (!(Number.isInteger(cooldown) && cooldown >= 0)) fail('`syncNow.cooldownMinutes` must be a whole number, 0 or more.')
   const quotaTimeZone = yt.quotaTimeZone ?? 'America/Los_Angeles'

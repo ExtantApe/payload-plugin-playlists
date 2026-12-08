@@ -111,7 +111,7 @@ export function dataApi(key: string, fetcher: typeof fetch, timeoutMs: number = 
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         ctl.abort()
-        reject(new YouTubeError(`YouTube ${path}: no answer in ${Math.round(timeoutMs / 1000)} seconds`, 'timeout'))
+        reject(new YouTubeError(`YouTube ${path}: no answer in ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} seconds` : `${timeoutMs} ms`}`, 'timeout'))
       }, timeoutMs)
     })
     late.catch(() => undefined)

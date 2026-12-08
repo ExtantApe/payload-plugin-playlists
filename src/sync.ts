@@ -51,7 +51,11 @@ class TimedOut extends Error {}
 /** The video store refused a second copy of a video: another creator on the site already holds it. */
 export const SHARED_CHANNEL_NOTE = 'A video from this channel is already held by another creator on this site, so the sync stopped. A channel can belong to one creator at a time on a site. Remove the channel from one of them.'
 /** A create the store refused, which another creator's copy of the same video explains. */
-class SharedChannel extends Error {}
+class SharedChannel extends Error {
+  constructor() {
+    super('another creator on this site holds a video from this channel')
+  }
+}
 
 class Stop extends Error {
   constructor(readonly why: 'cap' | 'site-cap' | 'quota') {
@@ -234,10 +238,13 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
   const showLists = new Map<string, { ids: Set<string>; complete: boolean }>()
   /** The playlists of shows that are hidden, or hidden if the site's setting is: a new video's place in them is checked before it can show. */
   const mayHide = () => showsOf({ shows, channels, showsDisplay: creator.showsDisplay as string | null }, 'hide').filter((s) => s.display === 'hide').map((s) => s.playlist)
+  /** True when the run stopped before it could finish: an error, a cap or the quota. Such a run records the attempt but isn't a sync. */
+  let failed = false
   const usage = await env.ledger.usage()
   const api: DataApi | null = env.key && !usage.quotaStopped ? dataApi(env.key, env.fetcher, o.timeoutMs) : null
   if (env.key && usage.quotaStopped) {
     report.stopped = 'quota'
+    failed = true
     notes.push('YouTube’s daily quota is used up; the API waits for tomorrow.')
   }
   if (!env.key) notes.push('No API key: new videos from the feed wait for review, unchecked by the rules.')
@@ -327,7 +334,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     if (o.showNameChars === 0) return null
     const pid = showPart(id, existing)[0]
     const row = pid ? showsOf({ shows, channels }).find((s) => s.playlist === pid) : null
-    const name = (row?.name ?? '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, o.showNameChars).trim()
+    const name = Array.from((row?.name ?? '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()).slice(0, o.showNameChars).join('').trim()
     return name || null
   }
   /**
@@ -354,7 +361,7 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
       made = await payload.create({ collection: o.collections.videos, data: scoped as never, overrideAccess: true, depth: 0, context: syncContext, req: ownContext(via) })
     } catch (error) {
       // The store's unique key refused a second copy. If another creator on this site holds the video, say so plainly.
-      const other = typeof data.youtubeId === 'string' ? await payload.find({ collection: o.collections.videos, where: { and: [{ youtubeId: { equals: data.youtubeId } }, { creator: { not_equals: creatorId } }, ...(o.scope.field && creator[o.scope.field] !== undefined ? [{ [o.scope.field]: { equals: idOf(creator[o.scope.field]) } }] : [])] }, limit: 1, depth: 0, overrideAccess: true, select: { id: true } as never, req: ownContext(via) }).catch(() => null) : null
+      const other = typeof data.youtubeId === 'string' ? await payload.find({ collection: o.collections.videos, where: { and: [{ youtubeId: { equals: data.youtubeId } }, { creator: { not_equals: creatorId } }, ...(o.scope.field && creator[o.scope.field] !== undefined ? [{ [o.scope.field]: { equals: idOf(creator[o.scope.field]) } }] : [])] }, limit: 1, depth: 0, overrideAccess: true, select: { id: true } as never, pagination: false, req: ownContext(via) }).catch(() => null) : null
       if (other?.docs.length) throw new SharedChannel()
       throw error
     }
@@ -429,7 +436,6 @@ export async function syncCreator(payload: Payload, creatorId: string, opts: Syn
     livePulled = true
   }
 
-  let failed = false
   let timedOut = false
   try {
     try {

@@ -165,7 +165,7 @@ This package was `@extantape/payload-plugin-watchlist`. No old names are kept, s
 | `youtube.siteDailyUnitCap` | none: a site may use the whole cap | One site's share of the day's units, for all of its runs (the cron's and Sync now). A site at its share stops until the next day; other sites go on. |
 | `syncNow.cooldownMinutes` | 10 | How long a creator rests after any sync before a person can run Sync now on it again. 0 turns it off. |
 | `youtube.quotaTimeZone` | `America/Los_Angeles` | Where YouTube's day is counted (not checked) |
-| `youtube.timeoutMs` | 15000 | How long one Data API call may take. When it runs out the sync stops without retrying, keeps nothing on the creator but the time of the attempt and a note, and the next run tries again. |
+| `youtube.timeoutMs` | 15000 | How long one Data API call may take, in whole milliseconds from 1 to 2147483647. When it runs out the sync stops without retrying, keeps nothing on the creator but the time of the attempt and a note, and the next run tries again. |
 | `youtube.rss` | `true` | Read the feed first. Turn off if YouTube's terms or robots.txt say no. |
 | `schedule` | `UTC`, 12 | The time zone and default hour of each creator's daily check |
 | `defaults.videosDefault` | `picked` | A new creator's "Which videos" |
