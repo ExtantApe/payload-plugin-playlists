@@ -490,3 +490,11 @@ refusal of 2147483648 and 1e12; the millisecond wording under a second and secon
 (`lastSyncedAt` moved to the run's time). The file was restored from a copy and the suite passed again.
 
 **Skipped:** the paging flag on the shared-channel lookup (a read with no visible difference at one result).
+
+## 2026-12-13: a site with no site field
+
+A site that gives no `scope.field` failed to start: the database refused a second index named `youtubeId_1`. Every other test runs with a site field, so none could see it.
+
+**Gap added:** `test/noSiteField.test.ts` starts the plugin without `scope.field`, creates a video and refuses a second one with the same YouTube ID. Seen to fail with "An existing index has the same name as the requested index" before the change, and to pass after.
+
+**Skipped:** a database that already has the old plain index. The index is only built at start-up, and the fix is to drop it by hand; the changelog says so.

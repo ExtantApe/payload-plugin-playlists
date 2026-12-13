@@ -217,7 +217,7 @@ Limits: the live fields haven't been checked against a real YouTube stream. A fi
 
 | Export | What it does |
 |---|---|
-| `syncDue(payload, { now?, budgetMs? })` | The cron: syncs every creator that's due, within 4 minutes by default, then sends the "at once" digest where the queue passed the threshold |
+| `syncDue(payload, { now?, budgetMs?, req? })` | The cron: syncs every creator that's due, within 4 minutes by default, then sends the "at once" digest where the queue passed the threshold |
 | `syncCreator(payload, id, { full?, recheck?, budget?, req? })` | One creator, now. No access check: for your own server code. With a `req` that has a transaction, the run's writes join it, and the run throws `SyncTransactionLost` if that transaction is lost (see the rule log) |
 | `syncNow(payload, { req, id })` | Sync now for a person: an editor of the creator's site, or an admin. 401 signed out, 403 without an editor's role, 404 for a creator that doesn't exist or isn't theirs, 409 while a run is going, 429 inside the cooldown (with `retryAfter` in seconds and a `Retry-After` header on the route) |
 | `reviewVideo(payload, { req, id, choice })` | A curator's yes or no, with the claim |

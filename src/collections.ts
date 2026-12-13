@@ -1079,7 +1079,8 @@ function videosBase(o: ResolvedOptions): CollectionConfig {
             name: 'youtubeId',
             type: 'text',
             required: true,
-            index: true,
+            // Without a site field the unique index below leads with this field; a second, plain one has the same name.
+            index: Boolean(o.scope.field),
             validate: (v: unknown) => (isVideoId(v) ? true : 'Not a YouTube video ID.'),
             admin: { width: '30%', readOnly: true },
           },
